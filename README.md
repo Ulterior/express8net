@@ -5,6 +5,19 @@ It is all C#, with no native libraries, and runs on Windows and Linux.
 
 ![Spectrogram of a recording with 22 decoded messages](https://raw.githubusercontent.com/Ulterior/express8net/main/docs/spectrogram.png)
 
+**Decoding speed comparison** on 2 cores of an Intel Xeon server (virtual machine, 8 GB of memory, Linux x64):
+
+| Project | Depth 1 ST | Depth 2 ST | Depth 3 ST | Depth 1 MT4 | Depth 2 MT4 | Depth 3 MT4 |
+|---|---|---|---|---|---|---|
+| [express8c](https://github.com/Ulterior/express8c) (C) | 17 ms | 33 ms | 69 ms | 10 ms | 20 ms | 39 ms |
+| [express8js](https://github.com/Ulterior/express8js) (JavaScript, Node.js 22) | 115 ms | 232 ms | 458 ms | – | – | – |
+| [express8net](https://github.com/Ulterior/express8net) (C#, .NET 10) | 46 ms | 90 ms | 155 ms | 26 ms | 53 ms | 89 ms |
+| [express8java](https://github.com/Ulterior/express8java) (Java 21) | 69 ms | 130 ms | 215 ms | 38 ms | 72 ms | 117 ms |
+| [express8rust](https://github.com/Ulterior/express8rust) (Rust, not released yet) | – | – | – | – | – | – |
+
+ST is 1 thread and MT4 is 4 threads, which share the 2 cores here. The times are averages per 15-second recording over the
+54 test recordings, for the decoding alone, once the program has warmed up. express8js always uses 1 thread.
+
 It is a translation of [express8c](https://github.com/Ulterior/express8c), the C version. On the 54 test
 recordings, both print exactly the same results at every depth. There is also a version in
 [JavaScript](https://github.com/Ulterior/express8js).
@@ -261,13 +274,7 @@ dotnet publish src/Decode -c Release -r win-x64 --self-contained -p:PublishSingl
 
 ## Speed
 
-Average time per 15-second slot over the 54 test recordings, on 2 cores of an Intel Xeon server:
-
-| | Depth 1 | Depth 2 | Depth 3 |
-|---|---|---|---|
-| Library, 1 thread | 46 ms | 89 ms | 156 ms |
-| Library, 2 threads | 28 ms | 54 ms | 91 ms |
-| express8c, 2 threads | 12 ms | 23 ms | 42 ms |
+The table at the top compares the versions.
 
 The first slots after the start of a program take longer, about half a second, because .NET compiles the code while it
 runs. Native programs do not have this delay. Most of the time goes into Fourier transforms.
