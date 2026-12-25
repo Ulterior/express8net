@@ -119,7 +119,7 @@ internal sealed unsafe class Tracker
     // ---- the likelihoods -------------------------------------------------------------------
 
     // for each symbol, the number a tone stands for, amplitude and phase: the likelihood, divided by the largest one of the
-    // symbol, whose logarithm is in top; the same summed over the tones; and the probability of the gain without this symbol
+    // symbol, whose logarithm is in top; the same summed over the tones, times TrackScale; and the probability of the gain without this symbol
     private readonly Memory<float> _like = new(Symbols*SymbolRow), _sums = new(Symbols*ToneRow), _states = new(Symbols*ToneRow);
     // probability of each tone from elsewhere, and then from the recording
     private readonly Memory<float> _chance = new(Symbols*Tones), _post = new(DataSymbols*Tones);
@@ -331,9 +331,10 @@ internal sealed unsafe class Tracker
         }
     }
 
+    private static Vector256<float> Above(Vector256<float> x, Vector256<float> least) => x & Vector256.GreaterThan(x, least);
     private static Vector256<float> Inverse(Vector256<float> x) => Vector256.GreaterThan(x, default) & Simd.All(1)/x;
 
-    /// <summary>The gain one symbol further, or back. from: the middle one of three tables with room for copies of
+    /// <summary>The gain one symbol further, or back. What is less than TrackGainMin becomes 0. from: the middle one of three tables with room for copies of
     /// it.</summary>
     private static void Wander(Family f, float* from, Vector256<float>* scale, float* to, bool back)
     {
@@ -346,7 +347,7 @@ internal sealed unsafe class Tracker
         float* taps = f.Taps.At;
         if (f.Fades)
         {
-            Vector256<float> stay = f.Stay, share = f.Share, factor = scale[0];
+            Vector256<float> stay = f.Stay, share = f.Share, factor = scale[0], least = Inverse(factor)*Simd.All(TrackGainMin);
             for (int q = 0; q < Phases; q++, from += row, to += row)
             {
                 Vector256<float> a = default, b = default, c = default;      // one for each of the TrackLevels
@@ -359,14 +360,15 @@ internal sealed unsafe class Tracker
                     c += tap*Simd.Load(p + 2*Lanes);
                 }
                 Vector256<float> others = (a + b + c)*share;
-                ((stay*a + others)*factor).Store(to);
-                ((stay*b + others)*factor).Store(to + Lanes);
-                ((stay*c + others)*factor).Store(to + 2*Lanes);
+                (Above(stay*a + others, least)*factor).Store(to);
+                (Above(stay*b + others, least)*factor).Store(to + Lanes);
+                (Above(stay*c + others, least)*factor).Store(to + 2*Lanes);
             }
             return;
         }
         for (int v = 0; v < f.Vectors; v++)
         {
+            Vector256<float> least = Inverse(scale[v])*Simd.All(TrackGainMin);
             for (int q = 0; q < Phases; q += 2)
             {
                 Vector256<float> a = default, b = default;
@@ -377,8 +379,8 @@ internal sealed unsafe class Tracker
                     a += tap*Simd.Load(p);
                     b += tap*Simd.Load(p + row);
                 }
-                (a*scale[v]).Store(to + q*row + v*Lanes);
-                (b*scale[v]).Store(to + (q + 1)*row + v*Lanes);
+                (Above(a, least)*scale[v]).Store(to + q*row + v*Lanes);
+                (Above(b, least)*scale[v]).Store(to + (q + 1)*row + v*Lanes);
             }
         }
     }
@@ -407,7 +409,7 @@ internal sealed unsafe class Tracker
             for (int m = 0; m < models; m++)
             {
                 float s = ((float*)total)[m];
-                product[m] *= s > 0 ? s : Tiny;
+                product[m] *= (s > 0 ? s : Tiny)/(double)TrackScale;
                 if (product[m] >= TinyProduct) continue;
                 log[m] += Ln(product[m]);
                 product[m] = 1;
@@ -437,7 +439,7 @@ internal sealed unsafe class Tracker
                 float* forward = run.Forward.At + k*f.Size;
                 for (int i = 0; i < f.Size; i += Lanes) (Simd.Load(gain + i)*Simd.Load(forward + i)).Store(both + i);
                 Hear(f, both, sums, heard, total);
-                for (int v = 0; v < f.Vectors; v++) total[v] = Inverse(total[v])*shares[v];
+                for (int v = 0; v < f.Vectors; v++) total[v] = Inverse(total[v])*Simd.All(TrackScale)*shares[v];
                 float* states = _states.At + k*ToneRow;
                 for (int q = 0; q < Phases; q++)
                 {
@@ -468,7 +470,7 @@ internal sealed unsafe class Tracker
             if (number >= 0)
             {
                 for (int t = 0; t < Tones; t++) chance[t] = t == number ? 1 : 0;
-                new Span<float>(like + number*ToneRow, ToneRow).CopyTo(new(sums, ToneRow));
+                for (int i = 0; i < ToneRow; i += Lanes) (Simd.Load(like + number*ToneRow + i)*Simd.All(TrackScale)).Store(sums + i);
                 continue;
             }
             if (prior == null) new Span<float>(chance, Tones).Fill(1f/Tones);
@@ -483,7 +485,7 @@ internal sealed unsafe class Tracker
             {
                 Vector256<float> s = default;
                 for (int t = 0; t < Tones; t++) s += Simd.All(chance[t])*Simd.Load(like + t*ToneRow + i);
-                s.Store(sums + i);
+                (s*Simd.All(TrackScale)).Store(sums + i);
             }
         }
     }

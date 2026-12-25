@@ -202,6 +202,10 @@ internal static class Constants
     public const float TrackSnrMin = 0.5f;                    // signal to noise in a tone is taken as at least this ...
     public const float TrackSnrMax = 40f;                     //   ... and at most this
     public const float TrackLogMin = -80f;                    // logarithm of the least likelihood of a symbol
+    // The numbers of the tracker have to stay above the least normal one, 1e-38, below which processors are very slow. So the
+    // likelihoods, which go down to e^-80, are multiplied by a power of 2, and gains less likely than this are left out.
+    public const float TrackScale = 1.2980742146337069e33f;   // 2^110
+    public const float TrackGainMin = 1e-32f;
     public const float TrackPulse = 2.2f;                     // a symbol with this many times the usual noise was hit by a pulse
     public const float TrackWeakTones = 6.4f;                 // mean noise of the tones but the strongest, in units of one tone
     public const float TrackToneNoiseMin = 0.8f;              // least noise of one tone, relative to the mean

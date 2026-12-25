@@ -22,6 +22,16 @@ weaker, and many more next to strong ones. In the 54 test recordings it finds 44
 ST is 1 thread and MT4 is 4 threads, which share the 2 cores here. The times are averages per 15-second recording over the
 54 test recordings, for the decoding alone, once the program has warmed up. express8js always uses 1 thread.
 
+With `--extra-deep`, which finds more messages (444 instead of 403 at depth 2, and 448 instead of 415 at depth 3):
+
+| Project | Depth 2 ST | Depth 3 ST | Depth 2 MT4 | Depth 3 MT4 |
+|---|---|---|---|---|
+| [express8c](https://github.com/Ulterior/express8c) (C) | 77 ms | 143 ms | 46 ms | 86 ms |
+| [express8js](https://github.com/Ulterior/express8js) (JavaScript, Node.js 22) | 575 ms | 1094 ms | – | – |
+| [express8net](https://github.com/Ulterior/express8net) (C#, .NET 10) | 178 ms | 307 ms | 106 ms | 172 ms |
+| [express8java](https://github.com/Ulterior/express8java) (Java 21) | 301 ms | 507 ms | 167 ms | 282 ms |
+| [express8rust](https://github.com/Ulterior/express8rust) (Rust) | 89 ms | 170 ms | 53 ms | 98 ms |
+
 It is a translation of [express8c](https://github.com/Ulterior/express8c), the C version. On the 54 test
 recordings, both print exactly the same results at every depth. There is also a version in
 [JavaScript](https://github.com/Ulterior/express8js).
@@ -192,8 +202,8 @@ One line per message goes to standard output, after a header line. The columns a
 | 1, `Fast` | One stage, basic error correction | 343 | 46 ms | 26 ms |
 | 2, `Normal` | Three stages, stronger error correction | 403 | 90 ms | 53 ms |
 | 3, `Deep` | As 2, but also tries weaker candidates and harder error correction | 415 | 155 ms | 89 ms |
-| 2 `--extra-deep` | As 2, and follows the phase of the signals, see [below](#--extra-deep) | 444 | 200 ms | 112 ms |
-| 3 `--extra-deep` | As 3, follows the phase too, and searches one more round | 448 | 336 ms | 187 ms |
+| 2 `--extra-deep` | As 2, and follows the phase of the signals, see [below](#--extra-deep) | 444 | 178 ms | 106 ms |
+| 3 `--extra-deep` | As 3, follows the phase too, and searches one more round | 448 | 307 ms | 172 ms |
 
 The times are averages per recording for a decoder that stays in memory, measured like those at the top.
 
