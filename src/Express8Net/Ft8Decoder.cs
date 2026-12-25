@@ -143,8 +143,10 @@ public sealed unsafe class Ft8Decoder
 
     private Span<float> Received(int length)
     {
-        _received.Span.Clear();
-        return _received.Span.Slice(LeadIn, Math.Min(length, SlotSamples));
+        Span<float> slot = _received.Span.Slice(LeadIn, SlotSamples);         // before and after it there is always silence
+        length = Math.Min(length, SlotSamples);
+        slot[length..].Clear();
+        return slot[..length];
     }
 
     private void SetOptions(DecodeOptions options)

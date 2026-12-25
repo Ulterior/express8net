@@ -6,6 +6,9 @@ using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
+// Memory on the stack is not cleared: every method writes it before it reads it.
+[module: SkipLocalsInit]
+
 namespace Express8Net;
 
 /// <summary>Working memory that the garbage collector does not move, aligned for vectors. It is zero at first.

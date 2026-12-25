@@ -262,7 +262,6 @@ internal static unsafe class LdpcDecoder
     private static float Look(float* weight, int t, ulong bits, int k) => weight[t*ByteValues + (int)(bits >> k*ByteBits & ByteMask)];
 
     /// <summary>Returns the number of errors, or minus that if the CRC is wrong, or -1.</summary>
-    [SkipLocalsInit]
     private static int OrderedStatistics(float* soft, byte* known, byte* word)
     {
         float* size = stackalloc float[LdpcN], w = stackalloc float[LdpcN];

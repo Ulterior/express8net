@@ -115,6 +115,7 @@ internal static class Constants
     public const float SyncminNormal = 1.6f;
     public const float SyncminDeep = 1.3f;
     public const int SyncLagMax = 62;
+    public const int SyncLags = 2*SyncLagMax + 1;
     public const int SyncLagNear = 10;
     public const int SyncLagStart = 12;                       // lag 0 is a start 0.5 s into the slot
     public const float SyncPercentile = 0.40f;                // the bin that stands for no signal

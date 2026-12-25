@@ -308,7 +308,10 @@ internal sealed unsafe class Subtractor(Workers workers)
         float* rest = (estimate.Rest ??= new(RestLength)).At, z = (estimate.Z ??= new(2*TrialFftFix)).At;
         for (int s = 0; s < Symbols; s++) SumSymbol(audio + start, s, estimate);
         Amplitude(estimate);
-        estimate.Rest.Span.Clear();
+        // silence where the signal is outside the recording; after the signal it always is
+        new Span<float>(rest, Math.Clamp(-start, 0, SignalSamples)).Clear();
+        int end = Math.Clamp(SlotSamples - start, 0, SignalSamples);
+        new Span<float>(rest + end, SignalSamples - end).Clear();
         for (int s = 0; s < Symbols; s++) RemoveSymbol(audio, start, s, estimate, rest);
         new Span<float>(rest, 2*half).CopyTo(new(z, 2*half));
         Fft.Forward(Fft.Trial(fix), z);

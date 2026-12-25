@@ -1,4 +1,5 @@
 // Part of express8net. License: GPL-3.0-only, see LICENSE; credits and additional terms: see NOTICE.
+using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 
 namespace Express8Net;
@@ -10,7 +11,7 @@ internal readonly record struct Candidate(float Freq, float Time, float Sync);
 /// symbol, and the noise baseline, from 92 other spectra.</summary>
 internal sealed unsafe class Search
 {
-    private const int Steps = SymbolSteps*CostasStep, TopTone = 2*(CostasLen - 1);
+    private const int TopTone = 2*(CostasLen - 1);
     private const int SpecTasks = (SyncSpectra + SpecTask - 1)/SpecTask, BaseTasks = (BaseSpectra + BaseTask - 1)/BaseTask;
     private const int Row = SyncBlock + 2*Lanes;              // the bins of a block and the tones above it
 
@@ -37,7 +38,23 @@ internal sealed unsafe class Search
     /// <summary>The match with the sync tones, relative to the noise, of bins low ... high, from the last call.</summary>
     public (float[] Match, int Low) Curve => (_near[_low..(_high + 1)], _low);
 
-    private static float* Scratch => (_scratch ??= new(SyncSpectra*(Row + SyncBlock))).At;
+    // For each lag, array and tone: where the block of spectra has the sync tone, and the block of tone sums its symbol.
+    // Symbols outside the recording are in row SyncSpectra, which is 0.
+    private static readonly Memory<int> _tonePlaces = new(SyncLags*CostasArrays*CostasLen), _symbolPlaces = new(SyncLags*CostasArrays*CostasLen);
+
+    static Search()
+    {
+        for (int i = 0; i < SyncLags*CostasArrays*CostasLen; i++)
+        {
+            int lag = i/(CostasArrays*CostasLen) - SyncLagMax, a = i/CostasLen%CostasArrays, n = i%CostasLen;
+            int m = lag + SyncLagStart + SymbolSteps*(n + a*CostasStep) - 1;
+            if (m is < 0 or > SyncSpectra) m = SyncSpectra;
+            _tonePlaces.At[i] = m*Row + 2*Costas[n];
+            _symbolPlaces.At[i] = m*SyncBlock;
+        }
+    }
+
+    private static float* Scratch => (_scratch ??= new((SyncSpectra + 1)*(Row + SyncBlock))).At;
 
     /// <summary>Lists the candidates, the strongest first. Also updates the spectrum of the band.</summary>
     /// <param name="audio">Start of the recording, with zeros after it up to 16 s.</param>
@@ -99,7 +116,9 @@ internal sealed unsafe class Search
     private void Match(int first)
     {
         int count = Math.Min(_high + 1 - first, SyncBlock), have = Math.Min(_width - (first - 1), Row);
-        float* power = Scratch, sums = power + SyncSpectra*Row;
+        float* power = Scratch, sums = power + (SyncSpectra + 1)*Row;
+        new Span<float>(power + SyncSpectra*Row, Row).Clear();
+        new Span<float>(sums + SyncSpectra*SyncBlock, SyncBlock).Clear();
         for (int m = 0; m < SyncSpectra; m++)
         {
             float* row = power + m*Row;
@@ -112,52 +131,49 @@ internal sealed unsafe class Search
                 sum.Store(sums + m*SyncBlock + t);
             }
         }
-        int* costas = stackalloc int[CostasLen];
-        for (int n = 0; n < CostasLen; n++) costas[n] = 2*Costas[n];
+        const int Vectors = SyncBlock/Lanes;
+        Vector256<float>* near = stackalloc Vector256<float>[Vectors], far = stackalloc Vector256<float>[Vectors];
+        Vector256<int>* nearLag = stackalloc Vector256<int>[Vectors], farLag = stackalloc Vector256<int>[Vectors];
         Vector256<float> others = Simd.All(CostasLen - 1);
-        for (int t = 0; t < SyncBlock; t += Lanes)
+        int* tone = _tonePlaces.At, symbol = _symbolPlaces.At;
+        for (int j = -SyncLagMax; j <= SyncLagMax; j++, tone += CostasArrays*CostasLen, symbol += CostasArrays*CostasLen)
         {
-            Vector256<float> near = default, far = default;
-            Vector256<int> nearLag = Vector256.Create(-SyncLagNear), farLag = Vector256.Create(-SyncLagMax);
-            for (int j = -SyncLagMax; j <= SyncLagMax; j++)
+            Vector256<int> lag = Vector256.Create(j);
+            for (int i = 0; i*Lanes < count; i++)
             {
                 // the sync tones of the three arrays, and all tones of the same symbols
                 Vector256<float> ta = default, tb = default, tc = default, sa = default, sb = default, sc = default;
+                float* tones = power + i*Lanes, symbols = sums + i*Lanes;
                 for (int n = 0; n < CostasLen; n++)
                 {
-                    int m = j + SyncLagStart + SymbolSteps*n - 1, bin = costas[n] + t;
-                    if (m >= 0) { ta += Simd.Load(power + m*Row + bin); sa += Simd.Load(sums + m*SyncBlock + t); }
-                    m += Steps;
-                    tb += Simd.Load(power + m*Row + bin);
-                    sb += Simd.Load(sums + m*SyncBlock + t);
-                    m += Steps;
-                    if (m < SyncSpectra) { tc += Simd.Load(power + m*Row + bin); sc += Simd.Load(sums + m*SyncBlock + t); }
+                    ta += Simd.Load(tones + tone[n]);
+                    sa += Simd.Load(symbols + symbol[n]);
+                    tb += Simd.Load(tones + tone[CostasLen + n]);
+                    sb += Simd.Load(symbols + symbol[CostasLen + n]);
+                    tc += Simd.Load(tones + tone[2*CostasLen + n]);
+                    sc += Simd.Load(symbols + symbol[2*CostasLen + n]);
                 }
                 Vector256<float> x = ta + tb + tc, all = x/((sa + sb + sc - x)/others);
                 x = tb + tc;                                  // without the first array, for a late start of the audio
                 Vector256<float> last = x/((sb + sc - x)/others), v = Simd.Larger(all, last);
-                Vector256<int> lag = Vector256.Create(j);
-                if (j == -SyncLagMax) far = v;
-                else
-                {
-                    Vector256<float> better = Vector256.GreaterThan(v, far);
-                    far = Vector256.ConditionalSelect(better, v, far);
-                    farLag = Vector256.ConditionalSelect(better.AsInt32(), lag, farLag);
-                }
-                if (j == -SyncLagNear) near = v;
-                else if (j > -SyncLagNear && j <= SyncLagNear)
-                {
-                    Vector256<float> better = Vector256.GreaterThan(v, near);
-                    near = Vector256.ConditionalSelect(better, v, near);
-                    nearLag = Vector256.ConditionalSelect(better.AsInt32(), lag, nearLag);
-                }
-            }
-            for (int q = 0; q < Lanes && t + q < count; q++)
-            {
-                int i = first + t + q;
-                (_near[i], _nearLag[i], _far[i], _farLag[i]) = (near[q], nearLag[q], far[q], farLag[q]);
+                if (j == -SyncLagMax) (far[i], farLag[i]) = (v, lag);
+                else Improve(ref far[i], ref farLag[i], v, lag);
+                if (j == -SyncLagNear) (near[i], nearLag[i]) = (v, lag);
+                else if (j > -SyncLagNear && j <= SyncLagNear) Improve(ref near[i], ref nearLag[i], v, lag);
             }
         }
+        new Span<float>(near, count).CopyTo(_near.AsSpan(first));
+        new Span<float>(far, count).CopyTo(_far.AsSpan(first));
+        new Span<int>(nearLag, count).CopyTo(_nearLag.AsSpan(first));
+        new Span<int>(farLag, count).CopyTo(_farLag.AsSpan(first));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Improve(ref Vector256<float> best, ref Vector256<int> bestLag, Vector256<float> v, Vector256<int> lag)
+    {
+        Vector256<float> better = Vector256.GreaterThan(v, best);
+        best = Vector256.ConditionalSelect(better, v, best);
+        bestLag = Vector256.ConditionalSelect(better.AsInt32(), lag, bestLag);
     }
 
     private List<Candidate> Candidates(float threshold, int qsoFreq)
