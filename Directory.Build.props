@@ -5,9 +5,12 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <InvariantGlobalization>true</InvariantGlobalization>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- The .NET SDK cannot read Git repositories in the SHA-256 format, like this one, and would stop the build. -->
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
     <Version>1.0.0</Version>
     <Authors>Leo, LY1H</Authors>
     <Copyright>Copyright (C) 2026 Leo, LY1H</Copyright>
+    <RepositoryType>git</RepositoryType>
     <RepositoryUrl>https://github.com/Ulterior/express8net</RepositoryUrl>
   </PropertyGroup>
 </Project>
