@@ -143,7 +143,7 @@ internal sealed unsafe class CandidateDecoder
     /// side by side, then a sum over a with twiddle factors.</summary>
     private static void SymbolTones(float* re, float* im, float* outR, float* outI)
     {
-        Vector128<float> half = Vector128.Create(0.70710678f);
+        Vector128<float> half = Vector128.Create(HalfSqrt2);
         static Vector128<float> At(float* p, int b) => Vector128.Load(p + 4*b);
         Vector128<float> s0r = At(re, 0) + At(re, 4), s0i = At(im, 0) + At(im, 4), d0r = At(re, 0) - At(re, 4), d0i = At(im, 0) - At(im, 4);
         Vector128<float> s1r = At(re, 1) + At(re, 5), s1i = At(im, 1) + At(im, 5), d1r = At(re, 1) - At(re, 5), d1i = At(im, 1) - At(im, 5);
@@ -321,6 +321,6 @@ internal sealed unsafe class CandidateDecoder
         float signal = 0;
         for (int k = 0; k < Symbols; k++) signal += _power.At[k*Tones + tones[k]];
         float ratio = signal/noise/SnrNoiseScale - 1;
-        return 10*MathF.Log10(ratio > SnrRatioMin ? ratio : SnrRatioFloor) - SnrBandwidthDb;
+        return DbPerBel*MathF.Log10(ratio > SnrRatioMin ? ratio : SnrRatioFloor) - SnrBandwidthDb;
     }
 }

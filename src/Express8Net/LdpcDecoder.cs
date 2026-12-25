@@ -46,19 +46,19 @@ internal static unsafe class LdpcDecoder
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Vector256<float> Tanh(Vector256<float> x)
     {
-        Vector256<float> limit = Simd.All(7.90531110763549805f);
+        Vector256<float> limit = Simd.All(TanhLimit);
         x = Vector256.ConditionalSelect(Vector256.GreaterThan(x, limit), limit, x);
         x = Vector256.ConditionalSelect(Vector256.GreaterThan(-limit, x), -limit, x);
         Vector256<float> y = x*x;
-        Vector256<float> p = Simd.All(-2.76076847742355e-16f)*y + Simd.All(2.00018790482477e-13f);
-        p = p*y + Simd.All(-8.60467152213735e-11f);
-        p = p*y + Simd.All(5.12229709037114e-08f);
-        p = p*y + Simd.All(1.48572235717979e-05f);
-        p = p*y + Simd.All(6.37261928875436e-04f);
-        p = (p*y + Simd.All(4.89352455891786e-03f))*x;
-        Vector256<float> q = Simd.All(1.19825839466702e-06f)*y + Simd.All(1.18534705686654e-04f);
-        q = q*y + Simd.All(2.26843463243900e-03f);
-        q = q*y + Simd.All(4.89352518554385e-03f);
+        Vector256<float> p = Simd.All(TanhP13)*y + Simd.All(TanhP11);
+        p = p*y + Simd.All(TanhP9);
+        p = p*y + Simd.All(TanhP7);
+        p = p*y + Simd.All(TanhP5);
+        p = p*y + Simd.All(TanhP3);
+        p = (p*y + Simd.All(TanhP1))*x;
+        Vector256<float> q = Simd.All(TanhQ6)*y + Simd.All(TanhQ4);
+        q = q*y + Simd.All(TanhQ2);
+        q = q*y + Simd.All(TanhQ0);
         return p/q;
     }
 
@@ -67,15 +67,15 @@ internal static unsafe class LdpcDecoder
     private static Vector256<float> TwiceAtanh(Vector256<float> x)
     {
         Vector256<float> sign = x & Simd.All(-0.0f), z = Vector256.Abs(x);
-        Vector256<float> above = Vector256.GreaterThan(z, Simd.All(0.664f));
-        Vector256<float> offset = above & Simd.All(0.4064f), slope = Vector256.ConditionalSelect(above, Simd.All(0.322f), Simd.All(0.83f));
-        above = Vector256.GreaterThan(z, Simd.All(0.9217f));
-        offset = Vector256.ConditionalSelect(above, Simd.All(0.8378f), offset);
-        slope = Vector256.ConditionalSelect(above, Simd.All(0.0524f), slope);
-        above = Vector256.GreaterThan(z, Simd.All(0.9951f));
-        offset = Vector256.ConditionalSelect(above, Simd.All(0.9914f), offset);
-        slope = Vector256.ConditionalSelect(above, Simd.All(0.0012f), slope);
-        Vector256<float> y = Vector256.ConditionalSelect(Vector256.GreaterThan(z, Simd.All(0.9998f)), Simd.All(7), (z - offset)/slope);
+        Vector256<float> above = Vector256.GreaterThan(z, Simd.All(AtanhLimit1));
+        Vector256<float> offset = above & Simd.All(AtanhOffset2), slope = Vector256.ConditionalSelect(above, Simd.All(AtanhSlope2), Simd.All(AtanhSlope1));
+        above = Vector256.GreaterThan(z, Simd.All(AtanhLimit2));
+        offset = Vector256.ConditionalSelect(above, Simd.All(AtanhOffset3), offset);
+        slope = Vector256.ConditionalSelect(above, Simd.All(AtanhSlope3), slope);
+        above = Vector256.GreaterThan(z, Simd.All(AtanhLimit3));
+        offset = Vector256.ConditionalSelect(above, Simd.All(AtanhOffset4), offset);
+        slope = Vector256.ConditionalSelect(above, Simd.All(AtanhSlope4), slope);
+        Vector256<float> y = Vector256.ConditionalSelect(Vector256.GreaterThan(z, Simd.All(AtanhLimit4)), Simd.All(AtanhMax), (z - offset)/slope);
         return (y + y) | sign;
     }
 
@@ -174,18 +174,18 @@ internal static unsafe class LdpcDecoder
     {
         float s = 0;
         for (; e0 != 0;) { s += w[Simd.NextBit(ref e0)]; if (start + s >= limit) return limit; }
-        for (; e1 != 0;) { s += w[64 + Simd.NextBit(ref e1)]; if (start + s >= limit) return limit; }
-        for (; e2 != 0;) { s += w[128 + Simd.NextBit(ref e2)]; if (start + s >= limit) return limit; }
+        for (; e1 != 0;) { s += w[CodeWordBits + Simd.NextBit(ref e1)]; if (start + s >= limit) return limit; }
+        for (; e2 != 0;) { s += w[2*CodeWordBits + Simd.NextBit(ref e2)]; if (start + s >= limit) return limit; }
         return start + s;
     }
 
     /// <summary>bit j of a[i] with bit i of a[j]</summary>
     private static void Transpose(ulong* a)
     {
-        ulong m = 0x00000000FFFFFFFF;
-        for (int j = 32; j != 0; j >>= 1, m ^= m << j)
+        ulong m = LowHalf;
+        for (int j = CodeWordBits/2; j != 0; j >>= 1, m ^= m << j)
         {
-            for (int k = 0; k < 64; k = (k + j + 1) & ~j)
+            for (int k = 0; k < CodeWordBits; k = (k + j + 1) & ~j)
             {
                 ulong t = ((a[k] >> j) ^ a[k + j]) & m;
                 a[k] ^= t << j;
@@ -201,17 +201,17 @@ internal static unsafe class LdpcDecoder
     /// bits. Returns whether every row has one.</summary>
     private static bool Reduce(int* order, ulong* g)
     {
-        ulong* low = stackalloc ulong[64], high = stackalloc ulong[64];
+        ulong* low = stackalloc ulong[CodeWordBits], high = stackalloc ulong[CodeWordBits];
         for (int c = 0; c < CodeWords; c++)
         {
-            for (int b = 0; b < 64; b++)
+            for (int b = 0; b < CodeWordBits; b++)
             {
-                UInt128 column = 64*c + b < LdpcN ? LdpcCode.Column[order[64*c + b]] : 0;
-                (low[b], high[b]) = ((ulong)column, (ulong)(column >> 64));
+                UInt128 column = CodeWordBits*c + b < LdpcN ? LdpcCode.Column[order[CodeWordBits*c + b]] : 0;
+                (low[b], high[b]) = ((ulong)column, (ulong)(column >> CodeWordBits));
             }
             Transpose(low);
             Transpose(high);
-            for (int r = 0; r < LdpcK; r++) g[c*Rows + r] = r < 64 ? low[r] : high[r - 64];
+            for (int r = 0; r < LdpcK; r++) g[c*Rows + r] = r < CodeWordBits ? low[r] : high[r - CodeWordBits];
             g[c*Rows + LdpcK] = 0;
         }
         bool regular = true;
@@ -220,17 +220,17 @@ internal static unsafe class LdpcDecoder
         for (int id = 0; id < LdpcK; id++)
         {
             for (int c = 0; c < CodeWords; c++) p[c] = g[c*Rows + id];
-            int word = id >> 6, column = -1;
-            ulong rest = p[word] >> (id & 63);
+            int word = id >> CodeWordShift, column = -1;
+            ulong rest = p[word] >> (id & CodeWordMask);
             if (rest != 0) column = id + BitOperations.TrailingZeroCount(rest);
-            else if (word == 0 && p[1] != 0) column = 64 + BitOperations.TrailingZeroCount(p[1]);
+            else if (word == 0 && p[1] != 0) column = CodeWordBits + BitOperations.TrailingZeroCount(p[1]);
             if (column < 0 || column > LdpcK + OsdPivotExtra - 1) { regular = false; continue; }
             ulong* gw = g + word*Rows;
-            int shift = id & 63;
+            int shift = id & CodeWordMask;
             if (column != id)
             {
-                ulong* gc = g + (column >> 6)*Rows;
-                int from = column & 63;
+                ulong* gc = g + (column >> CodeWordShift)*Rows;
+                int from = column & CodeWordMask;
                 for (int r = 0; r < Rows; r++)
                 {
                     ulong differ = ((gw[r] >> shift) ^ (gc[r] >> from)) & 1;
@@ -255,7 +255,11 @@ internal static unsafe class LdpcDecoder
 
     /// <summary>The parity bits of a codeword, the first one lowest.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static ulong Parity(ulong e1, ulong e2) => e1 >> (LdpcK - 64) | e2 << (128 - LdpcK);
+    private static ulong Parity(ulong e1, ulong e2) => e1 >> (LdpcK - CodeWordBits) | e2 << (2*CodeWordBits - LdpcK);
+
+    /// <summary>The weight of the parity bits in byte t, which is byte k of bits.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static float Look(float* weight, int t, ulong bits, int k) => weight[t*ByteValues + (int)(bits >> k*ByteBits & ByteMask)];
 
     /// <summary>Returns the number of errors, or minus that if the CRC is wrong, or -1.</summary>
     [SkipLocalsInit]
@@ -279,18 +283,18 @@ internal static unsafe class LdpcDecoder
         for (int i = 0; i < LdpcN; i++)
         {
             w[i] = size[order[i]];
-            if (soft[order[i]] >= 0) hard[i >> 6] |= 1UL << (i & 63);
+            if (soft[order[i]] >= 0) hard[i >> CodeWordShift] |= 1UL << (i & CodeWordMask);
             if (known[order[i]] != 0 && i < LdpcK) fixedBits |= UInt128.One << i;
         }
         bool IsFixed(int r) => (fixedBits >> r & 1) != 0;
 
         // order 0: e = difference between the word as encoded again and the hard decisions
         ulong e0 = hard[0], e1 = hard[1], e2 = hard[2];
-        for (int r = 0; r < LdpcK; r++) if ((hard[r >> 6] >> (r & 63) & 1) != 0) { e0 ^= g[r]; e1 ^= g1[r]; e2 ^= g2[r]; }
+        for (int r = 0; r < LdpcK; r++) if ((hard[r >> CodeWordShift] >> (r & CodeWordMask) & 1) != 0) { e0 ^= g[r]; e1 ^= g1[r]; e2 ^= g2[r]; }
         (best[0], best[1], best[2]) = (e0, e1, e2);
         float least = Weight(e0, e1, e2, w, 0, float.PositiveInfinity);
 
-        const ulong Test = (1UL << OsdTestBits) - 1, ParityOf1 = ~0UL << (LdpcK - 64);
+        const ulong Test = (1UL << OsdTestBits) - 1, ParityOf1 = ~0UL << (LdpcK - CodeWordBits);
         ulong* test = stackalloc ulong[LdpcK];
         for (int r = 0; r < LdpcK; r++) test[r] = Parity(g1[r], g2[r]) & Test | (IsFixed(r) ? ~Test : 0);
 
@@ -308,21 +312,22 @@ internal static unsafe class LdpcDecoder
             {
                 if (BitOperations.PopCount(pattern ^ test[b]) + 2 > OsdMaxErrors) continue;
                 ulong b0 = a0 ^ g[b], b1 = a1 ^ g1[b], b2 = a2 ^ g2[b];
-                float d = Weight(0, b1 & ParityOf1, b2, w, w[a] + (((b < 64 ? b0 : b1) >> (b & 63) & 1) != 0 ? w[b] : 0), least);
+                float d = Weight(0, b1 & ParityOf1, b2, w, w[a] + (((b < CodeWordBits ? b0 : b1) >> (b & CodeWordMask) & 1) != 0 ? w[b] : 0), least);
                 if (d < least) { least = d; (best[0], best[1], best[2]) = (b0, b1, b2); }
             }
         }
 
         // Three flipped bits a > b > c. weight[t]: of any 8 parity bits, to reject a triple with 11 look-ups. The
         // exact sum is only formed for those that come within its rounding of the best.
-        float* weight = stackalloc float[ParityBytes*256];
+        float* weight = stackalloc float[ParityBytes*ByteValues];
         for (int t = 0; t < ParityBytes; t++)
         {
-            float* row = weight + t*256;
+            float* row = weight + t*ByteValues;
             row[0] = 0;
-            for (int b = 0; b < 8; b++)
+            for (int b = 0; b < ByteBits; b++)
             {
-                float v = LdpcK + 8*t + b < LdpcN ? w[LdpcK + 8*t + b] : 0;
+                int bit = LdpcK + ByteBits*t + b;
+                float v = bit < LdpcN ? w[bit] : 0;
                 for (int k = 0; k < 1 << b; k++) row[(1 << b) + k] = row[k] + v;
             }
         }
@@ -362,10 +367,10 @@ internal static unsafe class LdpcDecoder
                     ulong c0 = a0 ^ g[b] ^ g[c], c1 = a1 ^ g1[b] ^ g1[c], c2 = a2 ^ g2[b] ^ g2[c];
                     if (regular)
                     {
-                        ulong low = Parity(c1, c2), high = c2 >> (LdpcK - 64);
-                        float q1 = weight[(int)(low & 255)] + weight[256 + (int)(low >> 8 & 255)], q2 = weight[512 + (int)(low >> 16 & 255)] + weight[768 + (int)(low >> 24 & 255)];
-                        float q3 = weight[1024 + (int)(low >> 32 & 255)] + weight[1280 + (int)(low >> 40 & 255)], q4 = weight[1536 + (int)(low >> 48 & 255)] + weight[1792 + (int)(low >> 56)];
-                        float q5 = weight[2048 + (int)(high & 255)] + weight[2304 + (int)(high >> 8 & 255)] + weight[2560 + (int)(high >> 16)];
+                        ulong low = Parity(c1, c2), high = c2 >> (LdpcK - CodeWordBits);
+                        float q1 = Look(weight, 0, low, 0) + Look(weight, 1, low, 1), q2 = Look(weight, 2, low, 2) + Look(weight, 3, low, 3);
+                        float q3 = Look(weight, 4, low, 4) + Look(weight, 5, low, 5), q4 = Look(weight, 6, low, 6) + Look(weight, 7, low, 7);
+                        float q5 = Look(weight, 8, high, 0) + Look(weight, 9, high, 1) + Look(weight, 10, high, 2);
                         if (q1 + q2 + (q3 + q4) + q5 + (w[a] + w[b] + w[c]) > least*OsdRounding) continue;
                     }
                     float d = Weight(c0, c1, c2, w, 0, least);
@@ -376,7 +381,7 @@ internal static unsafe class LdpcDecoder
 
         int errors = 0;
         for (int c = 0; c < CodeWords; c++) errors += BitOperations.PopCount(best[c]);
-        for (int i = 0; i < LdpcN; i++) word[order[i]] = (byte)((best[i >> 6] ^ hard[i >> 6]) >> (i & 63) & 1);
+        for (int i = 0; i < LdpcN; i++) word[order[i]] = (byte)((best[i >> CodeWordShift] ^ hard[i >> CodeWordShift]) >> (i & CodeWordMask) & 1);
         return Crc(word) != 0 ? -errors : errors;
     }
 }

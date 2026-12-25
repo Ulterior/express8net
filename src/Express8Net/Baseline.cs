@@ -8,7 +8,7 @@ internal static class Baseline
     /// changed to dB; level gets the curve in dB. Both start with the first bin of the band.</summary>
     public static void Fit(Span<float> power, Span<float> level)
     {
-        foreach (ref float v in power) v = 10*MathF.Log10(v);
+        foreach (ref float v in power) v = DbPerBel*MathF.Log10(v);
         int length = power.Length/BaseSegments, middle = power.Length/2, count = 0;
         Span<int> order = stackalloc int[SpecBins];
         var x = new double[BasePoints];
@@ -20,7 +20,7 @@ internal static class Baseline
             if (length > 0)
             {
                 Ranking.Sort(part, order);
-                int rank = (int)MathF.Round(length*0.01f*BasePercentile, MidpointRounding.AwayFromZero);
+                int rank = (int)MathF.Round(length*Percent*BasePercentile, MidpointRounding.AwayFromZero);
                 limit = part[order[Math.Clamp(rank, 1, length) - 1]];
             }
             for (int i = 0; i < length && count < BasePoints; i++)

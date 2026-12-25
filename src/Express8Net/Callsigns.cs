@@ -8,7 +8,6 @@ namespace Express8Net;
 /// resolved with this table.</summary>
 public sealed class Callsigns
 {
-    private const int WordBits = 64;
     private readonly Dictionary<int, string> _hash10 = [], _hash12 = [];
     private readonly List<(int Hash, string Call)> _hash22 = [];             // the newest first
 
@@ -17,7 +16,7 @@ public sealed class Callsigns
     {
         ulong n = 0;
         for (int i = 0; i < CallLen; i++) n = (ulong)HashChars.Length*n + (ulong)(i < call.Length ? HashChars.IndexOf(call[i]) : 0);
-        return (int)(HashMultiplier*n >> (WordBits - bits));
+        return (int)(HashMultiplier*n >> (HashProductBits - bits));
     }
 
     private Dictionary<int, string>? Short(int bits) => bits switch { Hash10 => _hash10, Hash12 => _hash12, _ => null };
@@ -73,7 +72,7 @@ public sealed class Callsigns
         foreach (string line in text.Split('\n'))
         {
             string[] entry = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-            if (entry.Length < 3 || !int.TryParse(entry[0], NumberStyles.None, CultureInfo.InvariantCulture, out int bits)
+            if (entry.Length < HashFileFields || !int.TryParse(entry[0], NumberStyles.None, CultureInfo.InvariantCulture, out int bits)
                 || !int.TryParse(entry[1], NumberStyles.None, CultureInfo.InvariantCulture, out int hash)) continue;       // also skips the header
             string call = entry[2].Length > WordLen ? entry[2][..WordLen] : entry[2];
             if (bits == Hash22 && _hash22.Count < MaxCalls) _hash22.Add((hash, call));

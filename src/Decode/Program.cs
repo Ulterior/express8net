@@ -14,21 +14,21 @@ var words = new List<string>();
 for (int i = 0; i < args.Length; i++)
 {
     string arg = args[i];
-    if (arg == "--refine-fix") refineFix = true;
-    else if (arg == "--png") picture = "";
-    else if (arg.StartsWith("--png=", StringComparison.Ordinal)) picture = arg["--png=".Length..];
-    else if (arg == "--threads") threadsText = ++i < args.Length ? args[i] : "";
-    else if (arg.StartsWith("--threads=", StringComparison.Ordinal)) threadsText = arg["--threads=".Length..];
-    else if (arg is ['-', _, ..]) return Fail(ExitUsage, $"unknown option {arg}\n{Usage}");
+    if (arg == OptRefineFix) refineFix = true;
+    else if (arg == OptPng) picture = "";
+    else if (arg.StartsWith(OptPngFile, StringComparison.Ordinal)) picture = arg[OptPngFile.Length..];
+    else if (arg == OptThreads) threadsText = ++i < args.Length ? args[i] : "";
+    else if (arg.StartsWith(OptThreadsValue, StringComparison.Ordinal)) threadsText = arg[OptThreadsValue.Length..];
+    else if (arg.StartsWith(OptShort, StringComparison.Ordinal) && arg != StdStream) return Fail(ExitUsage, $"unknown option {arg}\n{Usage}");
     else words.Add(arg);
 }
-picture = Environment.GetEnvironmentVariable("FT8_SPECTROGRAM") ?? picture;
+picture = Environment.GetEnvironmentVariable(EnvSpectrogram) ?? picture;
 if (words.Count == 0) return Fail(ExitUsage, Usage);
 string file = words[0], depthText = words.ElementAtOrDefault(1) ?? $"{DepthFast}";
 string? callFile = words.ElementAtOrDefault(2);
 if (depthText is not ("1" or "2" or "3")) return Fail(ExitUsage, $"depth must be 1, 2 or 3, not {depthText}\n{Usage}");
-int? threads = Threads(threadsText ?? Environment.GetEnvironmentVariable(ThreadsVariable));
-if (threadsText is not null && threads is null) return Fail(ExitUsage, $"--threads needs a whole number from 1 on\n{Usage}");
+int? threads = Threads(threadsText ?? Environment.GetEnvironmentVariable(EnvThreads));
+if (threadsText is not null && threads is null) return Fail(ExitUsage, $"{OptThreads} needs a whole number from 1 on\n{Usage}");
 
 short[] samples;
 try
@@ -44,7 +44,7 @@ var decoder = new Ft8Decoder(threads);
 if (File.Exists(callFile)) decoder.Callsigns.Load(File.ReadAllText(callFile, Encoding.Latin1));
 Ft8Message[] messages = [.. decoder.Decode(samples, new() { Depth = (DecodeDepth)(depthText[0] - '0'), RefineFix = refineFix }).Take(MaxResults)];
 
-var output = new StringBuilder("filename, index, message, sync, SNR, dr, freq, nap, qual\n");
+var output = new StringBuilder(CsvHeader);
 for (int i = 0; i < messages.Length; i++)
 {
     Ft8Message m = messages[i];
@@ -60,7 +60,7 @@ if (callFile is not null)
 }
 if (picture is not null)
 {
-    if (picture == "") picture = (file.Length > 4 && file.EndsWith(".wav", StringComparison.OrdinalIgnoreCase) ? file[..^4] : file) + ".png";
+    if (picture == "") picture = (file.Length > ExtWav.Length && file.EndsWith(ExtWav, StringComparison.OrdinalIgnoreCase) ? file[..^ExtWav.Length] : file) + ExtPng;
     try { WritePicture(picture); }
     catch (Exception error) when (error is IOException or UnauthorizedAccessException) { Console.Error.WriteLine($"spectrogram: cannot write {picture}"); }
 }
@@ -78,7 +78,7 @@ static int Fail(int code, string message)
 // The number with a fixed number of decimals. An exact half goes to the even digit, as in the C version.
 static string Fixed(float x, int decimals)
 {
-    double scale = Math.Pow(10, decimals);                    // the product is exact: x has only 24 bits
+    double scale = Math.Pow(DigitBase, decimals);                    // the product is exact: x has only 24 bits
     return (Math.Round(x*scale, MidpointRounding.ToEven)/scale).ToString($"F{decimals}", CultureInfo.InvariantCulture);
 }
 
@@ -86,7 +86,7 @@ void WritePicture(string path)
 {
     SpectrogramOptions options = PictureOptions();
     if (Spectrogram.Draw(samples, messages, decoder.Sync, options) is not { } drawn) return;
-    if (Environment.GetEnvironmentVariable("FT8_SPEC_DEBUG") is { Length: > 0 } table)
+    if (Environment.GetEnvironmentVariable(EnvSpecDebug) is { Length: > 0 } table)
     {
         File.WriteAllLines(table, drawn.Levels.Select((level, x) => string.Create(CultureInfo.InvariantCulture,
             $"{x} {level.Frequency:F2} {level.Noise:G4} {level.Mean:G4} {level.Maximum:G4}")));
@@ -98,18 +98,18 @@ void WritePicture(string path)
 // settings of the spectrogram from the environment
 static SpectrogramOptions PictureOptions()
 {
-    static double? Number(string name) => Environment.GetEnvironmentVariable($"FT8_SPEC_{name}") is not { } text ? null
+    static double? Number(string name) => Environment.GetEnvironmentVariable(name) is not { } text ? null
         : double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value) ? value : 0;
     static bool On(string name, bool standard) => Number(name) is { } value ? (int)value != 0 : standard;
     var standard = new SpectrogramOptions();
-    bool marks = On("MARKS", true);
+    bool marks = On(EnvSpecMarks, true);
     return new()
     {
-        LowFrequency = Number("FMIN") ?? standard.LowFrequency, HighFrequency = Number("FMAX") ?? standard.HighFrequency,
-        Darkest = Number("MIN") ?? standard.Darkest, Brightest = Number("MAX") ?? standard.Brightest,
-        RowPixels = (int)(Number("ROWPX") ?? standard.RowPixels), EvenOut = On("FLATTIME", standard.EvenOut),
-        Boxes = marks && On("BOX", standard.Boxes), Labels = marks && On("LABELS", standard.Labels),
-        Ruler = On("RULER", standard.Ruler), SyncCurve = On("SYNC", standard.SyncCurve),
-        SyncMaximum = Number("SYNCMAX") ?? standard.SyncMaximum, SyncHeight = (int)(Number("SYNCH") ?? standard.SyncHeight)
+        LowFrequency = Number(EnvSpecFmin) ?? standard.LowFrequency, HighFrequency = Number(EnvSpecFmax) ?? standard.HighFrequency,
+        Darkest = Number(EnvSpecMin) ?? standard.Darkest, Brightest = Number(EnvSpecMax) ?? standard.Brightest,
+        RowPixels = (int)(Number(EnvSpecRowpx) ?? standard.RowPixels), EvenOut = On(EnvSpecFlattime, standard.EvenOut),
+        Boxes = marks && On(EnvSpecBox, standard.Boxes), Labels = marks && On(EnvSpecLabels, standard.Labels),
+        Ruler = On(EnvSpecRuler, standard.Ruler), SyncCurve = On(EnvSpecSync, standard.SyncCurve),
+        SyncMaximum = Number(EnvSpecSyncmax) ?? standard.SyncMaximum, SyncHeight = (int)(Number(EnvSpecSynch) ?? standard.SyncHeight)
     };
 }

@@ -6,16 +6,8 @@ namespace Express8Net;
 /// <summary>From the text of a message to its 77 bits and back, after packjt77 of WSJT-X. Bits are arrays of 0 and 1.</summary>
 internal static class MessageText
 {
-    private static readonly string[] _sections = ("AB AK AL AR AZ BC CO CT DE EB EMA ENY EPA EWA GA GH IA ID IL IN KS KY LA LAX NS MB MDC ME MI MN " +
-        "MO MS MT NC ND NE NFL NH NL NLI NM NNJ NNY TER NTX NV OH OK ONE ONN ONS OR ORG PAC PR QC RI SB " +
-        "SC SCV SD SDG SF SFL SJV SK SNJ STX SV TN UT VA VI VT WCF WI WMA WNY WPA WTX WV WWA WY DX PE NB").Split(' ');
-    private static readonly string[] _states = [.. ("AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY " +
-        "NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY NB NS QC ON MB SK AB BC NWT NF LB NU YT " +
-        "PEI DC DR FR GD GR OV ZH ZL").Split(' '),
-        .. Enumerable.Range(1, 99).Select(i => $"X{i:00}")];
-
-    private const int Letters = 27, Alnum = 36, Digits = 10, Fields = 18;
-    private static readonly string[] _callAlphabets = [CallChars1, CallChars2, CallChars3, CallChars4, CallChars4, CallChars4];
+    private static readonly string[] _sections = Sections.Split(' ');
+    private static readonly string[] _states = [.. States.Split(' '), .. Enumerable.Range(1, RttyOtherMax).Select(i => $"{RttyOtherPrefix}{i:00}")];
 
     // ---- words -----------------------------------------------------------------------------
 
@@ -23,10 +15,10 @@ internal static class MessageText
     private static bool IsLetter(char c) => c is >= 'A' and <= 'Z';
     private static bool IsAlnum(string text) => text.All(c => IsDigit(c) || IsLetter(c));
     private static bool IsHashed(string? word) => word is ['<', ..];
-    private static bool IsGrid4(string word) => word.Length == 4 && StartsWithGrid(word);
-    private static bool IsGrid6(string word) => word.Length == 6 && StartsWithGrid(word) && word[4] is >= 'A' and <= 'X' && word[5] is >= 'A' and <= 'X';
+    private static bool IsGrid4(string word) => word.Length == Grid4Len && StartsWithGrid(word);
+    private static bool IsGrid6(string word) => word.Length == Grid6Len && StartsWithGrid(word) && word[Grid4Len..].All(c => c is >= 'A' and <= GridSubsquareLast);
     private static bool StartsWithGrid(string word) =>
-        word is [>= 'A' and <= 'R', >= 'A' and <= 'R', >= '0' and <= '9', >= '0' and <= '9', ..];
+        word is [>= 'A' and <= GridFieldLast, >= 'A' and <= GridFieldLast, >= '0' and <= '9', >= '0' and <= '9', ..];
 
     /// <summary>A whole number, with or without a sign.</summary>
     private static bool TryInteger(string word, out long value) => long.TryParse(word, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out value);
@@ -88,7 +80,7 @@ internal static class MessageText
     /// <summary>The base callsign of a possibly compound one, or null if it is not a valid callsign.</summary>
     public static string? BaseCall(string word)
     {
-        if (word.Length is 0 or > CallLen || word.AsSpan().ContainsAny(".+-?")) return null;
+        if (word.Length is 0 or > CallLen || word.AsSpan().ContainsAny(NotInCalls)) return null;
         int slash = word.IndexOf('/');
         string call = word;
         if (slash < 0) { if (word.Length > BaseCallLen) return null; }
@@ -99,20 +91,20 @@ internal static class MessageText
             if (before != "" && after != "") call = before.Length <= after.Length ? after : before;
         }
         // a letter among the first two, a digit second or third, then 1 to 3 letters
-        if (call.Length < 3 || !(IsLetter(call[0]) || IsLetter(call[1]))) return null;
+        if (call.Length < MinCallLen || !(IsLetter(call[0]) || IsLetter(call[1]))) return null;
         if (call[0] == 'Q' && call != PlaceholderCall) return null;
-        int digit = IsDigit(call[2]) ? 2 : IsDigit(call[1]) ? 1 : -1, letters = call.Length - digit - 1;
-        return digit > 0 && letters is >= 1 and <= 3 && call.Skip(digit + 1).All(IsLetter) ? call : null;
+        int area = IsDigit(call[CallAreaMax - 1]) ? CallAreaMax : IsDigit(call[CallAreaMin - 1]) ? CallAreaMin : 0, letters = call.Length - area;
+        return area > 0 && letters is >= 1 and <= CallSuffixMax && call.Skip(area).All(IsLetter) ? call : null;
     }
 
     /// <summary>Where the area digit is, if the callsign fits the 28-bit form, else 0 (counted from 1).</summary>
     private static int StandardArea(string call)
     {
         int area = call.Length;
-        while (area >= 2 && !IsDigit(call[area - 1])) area--;
-        if (area is < 2 or > 3) return 0;
+        while (area >= CallAreaMin && !IsDigit(call[area - 1])) area--;
+        if (area is < CallAreaMin or > CallAreaMax) return 0;
         string prefix = call[..(area - 1)];
-        return !prefix.Any(IsLetter) || prefix.Count(IsDigit) >= area - 1 || call.Skip(area).Count(IsLetter) > 3 ? 0 : area;
+        return !prefix.Any(IsLetter) || prefix.Count(IsDigit) >= area - 1 || call.Skip(area).Count(IsLetter) > CallSuffixMax ? 0 : area;
     }
 
     /// <summary>Can the callsign be sent in full in a standard message?</summary>
@@ -142,52 +134,52 @@ internal static class MessageText
     {
         switch (word)
         {
-            case "DE": return TokenDe;
-            case "QRZ": return TokenQrz;
-            case "CQ": return TokenCq;
+            case WordDe: return TokenDe;
+            case WordQrz: return TokenQrz;
+            case WordCq: return TokenCq;
         }
-        if (word.StartsWith("CQ_", StringComparison.Ordinal))
+        if (word.StartsWith(WordCqMod, StringComparison.Ordinal))
         {
-            string what = word[3..];
-            if (what.Length == 3 && what.All(IsDigit)) return TokenCqNum + int.Parse(what, CultureInfo.InvariantCulture);
-            if (what.Length is >= 1 and <= 4 && what.All(IsLetter)) return TokenCqAbc + Pack(what.PadLeft(4), _ => CallChars4);
+            string what = word[WordCqMod.Length..];
+            if (what.Length == CqNumDigits && what.All(IsDigit)) return TokenCqNum + int.Parse(what, CultureInfo.InvariantCulture);
+            if (what.Length is >= 1 and <= CqAbcLen && what.All(IsLetter)) return TokenCqAbc + Pack(what.PadLeft(CqAbcLen), _ => CallChars4);
         }
         calls.Add(word);
         if (IsHashed(word)) return Tokens + Callsigns.Hash(InBrackets(word), Hash22);
         int area = StandardArea(word);
         if (area == 0) return Tokens + Callsigns.Hash(word, Hash22);
-        string six = (area == 2 ? " " + word : word).PadRight(BaseCallLen)[..BaseCallLen];
-        return Tokens + Hashes + Pack(six, i => _callAlphabets[i]);
+        string six = (area == CallAreaMin ? " " + word : word).PadRight(BaseCallLen)[..BaseCallLen];
+        return Tokens + Hashes + Pack(six, i => CallAlphabets[i]);
     }
 
     /// <summary>The reverse; null if the number stands for no callsign.</summary>
     private static string? UnpackCall(int n, Callsigns calls)
     {
-        if (n == TokenDe) return "DE";
-        if (n == TokenQrz) return "QRZ";
-        if (n == TokenCq) return "CQ";
-        if (n <= TokenCqNumLast) return $"CQ_{n - TokenCqNum:000}";
+        if (n == TokenDe) return WordDe;
+        if (n == TokenQrz) return WordQrz;
+        if (n == TokenCq) return WordCq;
+        if (n <= TokenCqNumLast) return $"{WordCqMod}{n - TokenCqNum:000}";
         string call;
         if (n <= TokenCqAbcLast)
         {
-            call = Unpack(n - TokenCqAbc, 4, _ => CallChars4);
-            return call.Contains(' ') ? null : "CQ_" + call;
+            call = Unpack(n - TokenCqAbc, CqAbcLen, _ => CallChars4);
+            return call.Contains(' ') ? null : WordCqMod + call;
         }
         if (n < Tokens + Hashes) return calls.Find(n - Tokens, Hash22);
-        call = Unpack(n - Tokens - Hashes, BaseCallLen, i => _callAlphabets[i]);
+        call = Unpack(n - Tokens - Hashes, BaseCallLen, i => CallAlphabets[i]);
         return call.Contains(' ') ? null : call;
     }
 
     // ---- grid locators ---------------------------------------------------------------------
 
-    private static int PackGrid4(string g) => (((g[0] - 'A')*Fields + g[1] - 'A')*Digits + g[2] - '0')*Digits + g[3] - '0';
+    private static int PackGrid4(string g) => (((g[0] - 'A')*GridFields + g[1] - 'A')*DigitBase + g[2] - '0')*DigitBase + g[3] - '0';
     private static int PackGrid6(string g) => (PackGrid4(g)*Subsquares + g[4] - 'A')*Subsquares + g[5] - 'A';
 
     /// <summary>A locator, or null if the number is too large.</summary>
     private static string? UnpackGrid4(int n)
     {
-        int square = n%(Digits*Digits), fields = n/(Digits*Digits);
-        return fields < Fields*Fields ? $"{Letter(fields/Fields)}{Letter(fields%Fields)}{square:00}" : null;
+        int square = n%(DigitBase*DigitBase), fields = n/(DigitBase*DigitBase);
+        return fields < GridFields*GridFields ? $"{Letter(fields/GridFields)}{Letter(fields%GridFields)}{square:00}" : null;
     }
     /// <summary>size: Subsquares, or SubsquaresOpt if the last two letters can be missing</summary>
     private static string? UnpackGrid6(int n, int size)
@@ -219,7 +211,7 @@ internal static class MessageText
     /// <summary>K1ABC RR73; W9XYZ &lt;KH1/KH7Z&gt; -08</summary>
     private static byte[]? PackDxpedition(string[] w, Callsigns calls)
     {
-        if (w.Length != 5 || w[1] != "RR73;" || !IsHashed(w[3]) || !w[3].Contains('>') || !TryInteger(w[4], out long db)) return null;
+        if (w.Length != DxpWords || w[1] != WordRr73Next || !IsHashed(w[3]) || !w[3].Contains('>') || !TryInteger(w[4], out long db)) return null;
         if (BaseCall(w[0]) is null || BaseCall(w[2]) is null) return null;
         long n = Math.Clamp((db + DxpReportOffset)/2, 0, DxpReportMax);
         int a = PackCall(w[0], calls), b = PackCall(w[2], calls);
@@ -231,11 +223,11 @@ internal static class MessageText
     /// <summary>W9XYZ K1ABC R 17B EMA</summary>
     private static byte[]? PackFieldDay(string[] w, Callsigns calls)
     {
-        if (w.Length is < 4 or > 5 || BaseCall(w[0]) is null || BaseCall(w[1]) is null) return null;
-        bool roger = w[2] == "R";
+        if (w.Length is < FdWordsMin or > FdWordsMax || BaseCall(w[0]) is null || BaseCall(w[1]) is null) return null;
+        bool roger = w[2] == WordR;
         int section = Array.IndexOf(_sections, w[^1]) + 1;
         string entry = w[^2];
-        if (section == 0 || roger != (w.Length == 5) || entry.Length is < 2 or > 3 || entry[^1] is < 'A' or > 'H' || !entry[..^1].All(IsDigit)) return null;
+        if (section == 0 || roger != (w.Length == FdWordsMax) || entry.Length is < FdEntryMin or > FdEntryMax || entry[^1] is < 'A' or > FdClassLast || !entry[..^1].All(IsDigit)) return null;
         int tx = int.Parse(entry[..^1], CultureInfo.InvariantCulture);
         if (tx is < 1 or > FdTxMax) return null;
         bool many = tx > FdTxPerType;
@@ -252,7 +244,7 @@ internal static class MessageText
         var bits = new BitWriter();
         for (int i = 0; i < TelemetryBits.Length; i++)
         {
-            int group = Convert.ToInt32(digits.Substring(i*TelemetryGroup, TelemetryGroup), 16);
+            int group = Convert.ToInt32(digits.Substring(i*TelemetryGroup, TelemetryGroup), HexBase);
             if (group >= 1 << TelemetryBits[i]) return null;
             bits.Put(TelemetryBits[i], group);
         }
@@ -262,46 +254,46 @@ internal static class MessageText
     /// <summary>K1ABC FN42 37, PJ4/K1ABC 37 or K1ABC/VE3 37</summary>
     private static byte[]? PackWspr(string[] w, Callsigns calls)
     {
-        if (w.Length is < 2 or > 3 || w[^1].Length > 2 || !w[^1].All(IsDigit)) return null;
+        if (w.Length is < WsprWords or > WsprWordsGrid || w[^1].Length > WsprDbmLen || !w[^1].All(IsDigit)) return null;
         int dbm = (int)(WsprDbmScale*Math.Min(int.Parse(w[^1], CultureInfo.InvariantCulture), WsprDbmMax) + 0.5);
-        if (w.Length == 3)
+        if (w.Length == WsprWordsGrid)
         {
             if (w[0].Length is < MinCallLen or > BaseCallLen || !IsGrid4(w[1])) return null;
             return new BitWriter().Put(CallBits, PackCall(w[0], calls)).Put(Grid4Bits, PackGrid4(w[1])).Put(WsprDbmBits, dbm).Type(I3N3, N3Wspr);
         }
-        if (w[0].Length is < 5 or > 10 || w[0].Split('/') is not [var before, var after] || before == "" || after == "") return null;
+        if (w[0].Length is < WsprCallMin or > WsprCallMax || w[0].Split('/') is not [var before, var after] || before == "" || after == "") return null;
         if (!IsAlnum(before) || !IsAlnum(after) || BaseCall(w[0]) is not { } call) return null;
         static int Value(string text) => Pack(text, _ => CallChars2);
         int affix;
-        if (after.Length == 3 && !IsDigit(after[2])) return null;
-        if (before.Length <= 3) affix = Value(before);
-        else if (after.Length <= 2) affix = WsprPrefixes + Value(after);
-        else if (after.Length == 3) affix = WsprPrefixes + Value(after[..2])*Digits + after[2] - '0';
+        if (after.Length == WsprAffixLen && !IsDigit(after[^1])) return null;
+        if (before.Length <= WsprAffixLen) affix = Value(before);
+        else if (after.Length <= WsprSuffix2Len) affix = WsprPrefixes + Value(after);
+        else if (after.Length == WsprAffixLen) affix = WsprPrefixes + Value(after[..^1])*DigitBase + after[^1] - '0';
         else return null;
         return new BitWriter().Put(CallBits, PackCall(call, calls)).Put(WsprPrefixBits, affix).Put(WsprDbmBits, dbm).Put(true).Type(I3N3, N3Wspr);
     }
 
-    private static bool HasAffix(string word, char kind) => word.Length >= 5 && word[^2] == '/' && word[^1] == kind;
+    private static bool HasAffix(string word, string affix) => word.Length >= MinCallLen + affix.Length && word.EndsWith(affix, StringComparison.Ordinal);
 
     /// <summary>CQ K1ABC FN42, K1ABC W9XYZ R-09, K1ABC/P &lt;PJ4/W9XYZ&gt; RR73 and so on</summary>
     private static byte[]? PackStandard(string[] w, Callsigns calls)
     {
-        if (w.Length is < 2 or > 4) return null;
-        static bool Hashed(string word) => IsHashed(word) && word.IndexOf('>') >= 4;
+        if (w.Length is < StdWordsMin or > StdWordsMax) return null;
+        static bool Hashed(string word) => IsHashed(word) && word.IndexOf('>') >= HashedMinLen - 1;
         string last = w[^1];
-        bool token = w[0] is "DE" or "CQ" or "QRZ" || w[0].StartsWith("CQ_", StringComparison.Ordinal), roger = false;
+        bool token = w[0] is WordDe or WordCq or WordQrz || w[0].StartsWith(WordCqMod, StringComparison.Ordinal), roger = false;
         if (!(token || Hashed(w[0]) || BaseCall(w[0]) is not null) || !(Hashed(w[1]) || BaseCall(w[1]) is not null)) return null;
         if ((IsHashed(w[0]) && w[1].Contains('/')) || (IsHashed(w[1]) && w[0].Contains('/'))) return null;
-        if (w.Length == 4 && w[2] != "R") return null;
+        if (w.Length == StdWordsMax && w[2] != WordR) return null;
         long end;
-        if (w.Length == 2)
+        if (w.Length == StdWordsMin)
         {
             if (w[1].Contains('/')) return null;
             end = MaxGrid4 + ReportBlank;
         }
         else if (StartsWithGrid(last))
         {
-            roger = w[2] == "R";                              // RR73 is sent as a locator, too
+            roger = w[2] == WordR;                              // RR73 is sent as a locator, too
             end = PackGrid4(last);
         }
         else if (last is ['+' or '-', ..] or ['R', '+' or '-', ..])
@@ -311,11 +303,11 @@ internal static class MessageText
             if (db is >= ReportWrapMin and <= ReportWrapMax) db += ReportWrap;
             end = MaxGrid4 + ReportOffset + db;
         }
-        else if (last is "RRR" or "73") end = MaxGrid4 + (last == "RRR" ? ReportRrr : Report73);
+        else if (last is WordRrr or Word73) end = MaxGrid4 + (last == WordRrr ? ReportRrr : Report73);
         else return null;
-        bool portable = HasAffix(w[0], 'P') || HasAffix(w[1], 'P');
+        bool portable = HasAffix(w[0], SuffixP) || HasAffix(w[1], SuffixP);
         int Call(int i) => PackCall((token && i == 0) || IsHashed(w[i]) ? w[i] : BaseCall(w[i])!, calls);
-        bool Affix(int i) => HasAffix(w[i], 'P') || HasAffix(w[i], 'R');
+        bool Affix(int i) => HasAffix(w[i], SuffixP) || HasAffix(w[i], SuffixR);
         return new BitWriter().Put(CallBits, Call(0)).Put(Affix(0)).Put(CallBits, Call(1)).Put(Affix(1)).Put(roger).Put(Grid4Bits, end)
             .Type(portable ? I3StandardP : I3Standard);
     }
@@ -323,16 +315,16 @@ internal static class MessageText
     /// <summary>TU; W9XYZ K1ABC R 579 MA or W9XYZ G8ABC 559 0013</summary>
     private static byte[]? PackRtty(string[] words, Callsigns calls)
     {
-        if (words.Length is < 4 or > 6) return null;
-        bool thanks = words[0] == "TU;";
+        if (words.Length is < RttyWords or > RttyWordsMax) return null;
+        bool thanks = words[0] == WordTu;
         string[] w = thanks ? words[1..] : words;
-        bool roger = w[2] == "R";
-        if (w.Length != (roger ? 5 : 4) || BaseCall(w[0]) is null || BaseCall(w[1]) is null) return null;
+        bool roger = w[2] == WordR;
+        if (w.Length != RttyWords + (roger ? 1 : 0) || BaseCall(w[0]) is null || BaseCall(w[1]) is null) return null;
         if (w[^2] is not ['5', >= '2' and <= '9', '9']) return null;
         int state = Array.IndexOf(_states, w[^1]) + 1;
         if (!TryInteger(w[^1], out long serial)) serial = 0;
         if (state == 0 && serial <= 0) return null;
-        int report = Math.Clamp((int.Parse(w[^2], CultureInfo.InvariantCulture) - RttyReportBase)/10, 0, RttyReportMax);
+        int report = Math.Clamp((int.Parse(w[^2], CultureInfo.InvariantCulture) - RttyReportBase)/RttyReportStep, 0, RttyReportMax);
         return new BitWriter().Put(thanks).Put(CallBits, PackCall(w[0], calls)).Put(CallBits, PackCall(w[1], calls)).Put(roger)
             .Put(RttyReportBits, report).Put(RttyExchBits, state > 0 ? RttyStateBase + state : serial).Type(I3Rtty);
     }
@@ -340,10 +332,10 @@ internal static class MessageText
     /// <summary>CQ PJ4/K1ABC, &lt;W9XYZ&gt; PJ4/K1ABC RRR or PJ4/K1ABC &lt;W9XYZ&gt; 73</summary>
     private static byte[]? PackNonstandard(string[] w, Callsigns calls)
     {
-        if (w.Length is < 2 or > 3) return null;
-        bool cq = w[0] == "CQ";
-        if (cq ? w.Length > 2 || w[1].Length <= 4 : !IsHashed(w[0]) && !IsHashed(w[1])) return null;
-        int end = cq ? 0 : Array.IndexOf(NonstdEnds, w.Length > 2 ? " " + w[2] : "");
+        if (w.Length is < NonstdWordsMin or > NonstdWordsMax) return null;
+        bool cq = w[0] == WordCq;
+        if (cq ? w.Length > NonstdWordsMin || w[1].Length < NonstdCqMin : !IsHashed(w[0]) && !IsHashed(w[1])) return null;
+        int end = cq ? 0 : Array.IndexOf(NonstdEnds, w.Length > NonstdWordsMin ? " " + w[2] : "");
         static string Bare(string word) => IsHashed(word) && word.Length > 1 ? word[1..^1] : word;
         if (end < 0 || (BaseCall(Bare(w[0])) == Bare(w[0]) && BaseCall(Bare(w[1])) == Bare(w[1]))) return null;
         bool flip = !cq && !IsHashed(w[0]);
@@ -359,9 +351,9 @@ internal static class MessageText
     /// <summary>&lt;PA3XYZ&gt; &lt;G4ABC/P&gt; R 590003 IO91NP</summary>
     private static byte[]? PackEuVhf(string[] w, Callsigns calls)
     {
-        if (w.Length is < 4 or > 5) return null;
-        bool roger = w[2] == "R";
-        if (w.Length != (roger ? 5 : 4) || !IsHashed(w[0]) || !IsHashed(w[1]) || !TryInteger(w[^2], out long exchange) || !IsGrid6(w[^1])) return null;
+        if (w.Length is < VhfWordsMin or > VhfWordsMax) return null;
+        bool roger = w[2] == WordR;
+        if (w.Length != (roger ? VhfWordsMax : VhfWordsMin) || !IsHashed(w[0]) || !IsHashed(w[1]) || !TryInteger(w[^2], out long exchange) || !IsGrid6(w[^1])) return null;
         if (exchange is < VhfExchMin or > VhfExchMax) return null;
         calls.Add(w[1]);
         calls.Add(w[0]);                                      // last: it is the one with the short hash
@@ -380,8 +372,8 @@ internal static class MessageText
         string text = Clean(message);
         if (text.Length > MsgLen) text = text[..MsgLen].TrimEnd();
         string[] w = [.. text.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(Cut)];
-        bool special = w is ["CQ" or "DE" or "QRZ", ..];
-        if (w is ["CQ", _, _, ..] && BaseCall(w[2]) is not null) w = [Cut("CQ_" + w[1]), .. w[2..]];
+        bool special = w is [WordCq or WordDe or WordQrz, ..];
+        if (w is [WordCq, _, _, ..] && BaseCall(w[2]) is not null) w = [Cut(WordCqMod + w[1]), .. w[2..]];
         return (special ? null : PackDxpedition(w, calls) ?? PackFieldDay(w, calls) ?? PackTelemetry(text))
             ?? PackWspr(w, calls) ?? PackStandard(w, calls) ?? PackRtty(w, calls) ?? PackNonstandard(w, calls) ?? PackEuVhf(w, calls) ?? PackText(text);
         static string Cut(string word) => word.Length > WordLen ? word[..WordLen] : word;
@@ -398,7 +390,7 @@ internal static class MessageText
     public static string? Unpack(ReadOnlySpan<byte> bits, Callsigns calls, bool learn = true, string myCall = "", string hisCall = "")
     {
         string? text = UnpackAny(bits, calls, learn, myCall, hisCall);
-        if (text is null || text.StartsWith("CQ <", StringComparison.Ordinal)) return null;
+        if (text is null || text.StartsWith(BadCq, StringComparison.Ordinal)) return null;
         return text.Length > MsgLen ? text[..MsgLen].TrimEnd() : text;
     }
 
@@ -407,7 +399,7 @@ internal static class MessageText
         var (i3, n3) = TypeOf(bits);
         var r = new BitReader(bits);
         bool IsMine(int hash, int size) => myCall.Length >= MinCallLen && hash == Callsigns.Hash(myCall, size);
-        static bool IsToken(string call) => call is "DE" or "QRZ" or "CQ";
+        static bool IsToken(string call) => call is WordDe or WordQrz or WordCq;
         switch (i3, n3)
         {
             case (I3N3, N3FreeText): return UnpackText(bits) is { Length: > 0 } free ? free : null;
@@ -417,7 +409,7 @@ internal static class MessageText
                 int n10 = r.Get(Hash10), db = 2*r.Get(DxpReportBits) - DxpReportOffset;
                 if (a is null || b is null || IsToken(a) || IsToken(b)) return null;
                 bool his = hisCall.Length >= MinCallLen && Callsigns.Hash(hisCall, Hash10) == n10;
-                return $"{a} RR73; {b} {(his ? $"<{hisCall}>" : calls.Find(n10, Hash10))} {Report(db)}";
+                return $"{a} {WordRr73Next} {b} {(his ? $"<{hisCall}>" : calls.Find(n10, Hash10))} {Report(db)}";
             }
             case (I3N3, N3FieldDay or N3FieldDay2):
             {
@@ -425,7 +417,7 @@ internal static class MessageText
                 bool roger = r.GetFlag();
                 int tx = r.Get(FdTxBits) + 1 + (n3 == N3FieldDay2 ? FdTxPerType : 0), kind = r.Get(FdClassBits), section = r.Get(FdSectionBits);
                 if (a is null || b is null || IsToken(a) || IsToken(b) || section < 1 || section > _sections.Length) return null;
-                return $"{a} {b} {(roger ? "R " : "")}{tx}{Letter(kind)} {_sections[section - 1]}";
+                return $"{a} {b} {(roger ? WordRSp : "")}{tx}{Letter(kind)} {_sections[section - 1]}";
             }
             case (I3N3, N3Telemetry):
             {
@@ -440,9 +432,9 @@ internal static class MessageText
                 bool thanks = r.GetFlag();
                 string? a = UnpackCall(r.Get(CallBits), calls), b = UnpackCall(r.Get(CallBits), calls);
                 bool roger = r.GetFlag();
-                int report = RttyReportBase + 10*r.Get(RttyReportBits), n = r.Get(RttyExchBits), state = n - RttyStateBase - 1;
+                int report = RttyReportBase + RttyReportStep*r.Get(RttyReportBits), n = r.Get(RttyExchBits), state = n - RttyStateBase - 1;
                 if (a is null || b is null) return null;
-                string text = $"{(thanks ? "TU; " : "")}{a} {b}{(roger ? " R" : "")}";
+                string text = $"{(thanks ? WordTuSp : "")}{a} {b}{(roger ? " " + WordR : "")}";
                 if (state >= 0 && state < _states.Length) return $"{text} {report} {_states[state]}";
                 return n >= 1 && n < RttyStateBase ? $"{text} {report} {n:0000}" : text;
             }
@@ -458,7 +450,7 @@ internal static class MessageText
                 bool cq = r.GetFlag();
                 if (learn) calls.Add(full);
                 if (!flip && IsMine(n12, Hash12) && (other == UnknownCall || full == hisCall)) other = $"<{myCall}>";
-                if (cq) return $"CQ {(flip ? other : full)}";
+                if (cq) return $"{WordCqSp}{(flip ? other : full)}";
                 return (flip ? $"{full} {other}" : $"{other} {full}") + NonstdEnds[end];
             }
             case (I3EuVhf, _):
@@ -468,7 +460,7 @@ internal static class MessageText
                 int report = VhfReportBase + r.Get(VhfReportBits), serial = r.Get(VhfSerialBits), grid = r.Get(Grid6Bits);
                 if (grid >= MaxGrid6) return null;
                 string a = IsMine(n12, Hash12) ? $"<{myCall}>" : calls.Find(n12, Hash12);
-                return $"{a} {calls.Find(n22, Hash22)} {(roger ? "R " : "")}{report}{serial:0000} {UnpackGrid6(grid, Subsquares)}";
+                return $"{a} {calls.Find(n22, Hash22)} {(roger ? WordRSp : "")}{report}{serial:0000} {UnpackGrid6(grid, Subsquares)}";
             }
             default: return null;
         }
@@ -481,20 +473,20 @@ internal static class MessageText
             bool affix = r.GetFlag();
             string? call = i == 0 && IsMine(n - Tokens, Hash22) ? $"<{myCall}>" : UnpackCall(n, calls);
             if (call is null) return null;
-            if (i == 0 && call.StartsWith("CQ_", StringComparison.Ordinal)) call = "CQ " + call[3..];
-            if (!IsHashed(call) && call is not ("DE" or "CQ") && !call.StartsWith("CQ ", StringComparison.Ordinal))
+            if (i == 0 && call.StartsWith(WordCqMod, StringComparison.Ordinal)) call = WordCqSp + call[WordCqMod.Length..];
+            if (!IsHashed(call) && call is not (WordDe or WordCq) && !call.StartsWith(WordCqSp, StringComparison.Ordinal))
             {
-                if (affix) call += i3 == I3Standard ? "/R" : "/P";
+                if (affix) call += i3 == I3Standard ? SuffixR : SuffixP;
                 if (learn) calls.Add(call);
             }
             words.Add(call);
         }
-        bool rogered = r.GetFlag(), isCq = words[0] == "CQ" || words[0].StartsWith("CQ ", StringComparison.Ordinal);
+        bool rogered = r.GetFlag(), isCq = words[0] == WordCq || words[0].StartsWith(WordCqSp, StringComparison.Ordinal);
         int last = r.Get(Grid4Bits);
         if (last <= MaxGrid4)
         {
             if (UnpackGrid4(last) is not { } grid || (isCq && rogered)) return null;
-            words.Add(rogered ? "R " + grid : grid);
+            words.Add(rogered ? WordRSp + grid : grid);
         }
         else
         {
@@ -504,9 +496,9 @@ internal static class MessageText
             {
                 last -= ReportOffset;
                 if (last > ReportMax) last -= ReportWrap;
-                words.Add((rogered ? "R" : "") + Report(last));
+                words.Add((rogered ? WordR : "") + Report(last));
             }
-            else if (last != ReportBlank) words.Add(last switch { ReportRrr => "RRR", ReportRr73 => "RR73", _ => "73" });
+            else if (last != ReportBlank) words.Add(last switch { ReportRrr => WordRrr, ReportRr73 => WordRr73, _ => Word73 });
         }
         return string.Join(' ', words);
     }
@@ -531,7 +523,7 @@ internal static class MessageText
         static string Text(int n, int least)
         {
             string text = "";
-            for (; n > 0 || text.Length < least; n /= Alnum) text = CallChars2[n%Alnum] + text;
+            for (; n > 0 || text.Length < least; n /= AlnumBase) text = CallChars2[n%AlnumBase] + text;
             return text;
         }
         string full;
@@ -539,8 +531,8 @@ internal static class MessageText
         else
         {
             affix -= WsprPrefixes;
-            if (affix >= Alnum*Alnum*Digits) return null;
-            full = $"{call}/{(affix < Alnum*Alnum ? Text(affix, 1) : Text(affix/Digits, 2) + (char)('0' + affix%Digits))}";
+            if (affix >= AlnumBase*AlnumBase*DigitBase) return null;
+            full = $"{call}/{(affix < AlnumBase*AlnumBase ? Text(affix, 1) : Text(affix/DigitBase, WsprSuffix2Len) + (char)('0' + affix%DigitBase))}";
         }
         if (learn) calls.Add(full);
         return $"{full} {Power(r.Get(WsprDbmBits))}";
@@ -558,15 +550,15 @@ internal static class MessageText
         static bool InType(int i) => i is >= I3Bit and < MsgBits;
         foreach (int type in ApTypes[qsoState])
         {
-            if (type == ApCq) { Add(type, "CQ K1ABC FN42", i => i < ApCallBits || InType(i)); continue; }
+            if (type == ApCq) { Add(type, AnyCq, i => i < ApCallBits || InType(i)); continue; }
             if (myCall == "") continue;
             // as they are sent: a callsign that does not fit the standard form is hashed
             string start = $"{(IsStandardCall(myCall) ? myCall : $"<{myCall}>")} {(hisCall == "" ? ApDummyCall : hisCall)}";
-            if (TypeOf(Pack($"{start} RRR", calls)).I3 != I3Standard) continue;
-            if (type == ApMycall) Add(type, $"{start} RRR", i => i < ApCallBits || InType(i));
+            if (TypeOf(Pack($"{start} {WordRrr}", calls)).I3 != I3Standard) continue;
+            if (type == ApMycall) Add(type, $"{start} {WordRrr}", i => i < ApCallBits || InType(i));
             else if (hisCall == "" || BaseCall(hisCall) is null) continue;
-            else if (type == ApBothCalls) Add(type, $"{start} RRR", i => i < 2*ApCallBits || InType(i));
-            else Add(type, $"{start} {type switch { ApRrr => "RRR", Ap73 => "73", _ => "RR73" }}", i => i < MsgBits);
+            else if (type == ApBothCalls) Add(type, $"{start} {WordRrr}", i => i < 2*ApCallBits || InType(i));
+            else Add(type, $"{start} {type switch { ApRrr => WordRrr, Ap73 => Word73, _ => WordRr73 }}", i => i < MsgBits);
         }
         return list;
     }

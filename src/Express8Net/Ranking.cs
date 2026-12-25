@@ -6,14 +6,13 @@ namespace Express8Net;
 /// original order, and NaNs come last.</summary>
 internal static class Ranking
 {
-    private const uint Sign = 0x80000000, Infinity = 0x7f800000;
     private const int Values = 1 << RadixBits;
 
     private static uint Key(float value)
     {
         uint bits = BitConverter.SingleToUInt32Bits(value);
-        if ((bits & ~Sign) > Infinity) return uint.MaxValue;
-        return (bits & Sign) != 0 ? ~bits : bits | Sign;
+        if ((bits & ~FloatSignBit) > FloatInfBits) return uint.MaxValue;
+        return (bits & FloatSignBit) != 0 ? ~bits : bits | FloatSignBit;
     }
 
     /// <summary>Fills <paramref name="order"/> with the positions of at most 2048 values, from the smallest to the

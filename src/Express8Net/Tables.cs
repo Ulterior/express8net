@@ -91,8 +91,6 @@ internal static unsafe class Tables
 /// <summary>The error-correcting code: 77 message bits, a CRC of 14 bits and 83 parity bits.</summary>
 internal static class LdpcCode
 {
-    private const int HexBits = 4;
-
     /// <summary>Row i of the generator matrix as columns: bit i of Column[j] is set if codeword bit j adds up
     /// information bit i.</summary>
     public static readonly UInt128[] Column = new UInt128[LdpcN];
@@ -108,7 +106,7 @@ internal static class LdpcCode
         {
             for (int k = 0; k < LdpcK; k++)
             {
-                int digit = Convert.ToInt32(LdpcTables.Generator[m][k/HexBits].ToString(), 16);
+                int digit = Convert.ToInt32(LdpcTables.Generator[m][k/HexBits].ToString(), HexBase);
                 if ((digit >> (HexBits - 1 - k%HexBits) & 1) != 0) Column[LdpcK + m] |= UInt128.One << k;
             }
         }

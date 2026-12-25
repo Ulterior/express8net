@@ -201,6 +201,9 @@ internal static class Constants
     public const int Hash22 = 22;
     public const int MaxCalls = 1000;                         // callsigns with a 22-bit hash
     public const ulong HashMultiplier = 47055833459;
+    public const int HashProductBits = 64;                    // the hash is the upper bits of the product
+    public const int HashedMinLen = 5;                        // a callsign of 3 characters in < >
+    public const int HashFileFields = 3;                      // hash size, hash, callsign
     public const string HashChars = " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ/";
     public const string HashFileHeader = "# express8c hashtable v1";   // the same file as the C version's
 
@@ -209,8 +212,33 @@ internal static class Constants
     public const string CallChars3 = "0123456789";
     public const string CallChars4 = " ABCDEFGHIJKLMNOPQRSTUVWXYZ";
     public const string FreeTextChars = " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ+-./?";
+    public static readonly string[] CallAlphabets = [CallChars1, CallChars2, CallChars3, CallChars4, CallChars4, CallChars4];
+    public const string NotInCalls = ".+-?";
+    public const int DigitBase = 10;
+    public const int AlnumBase = 36;                          // a digit or a letter
+    public const int HexBase = 16;
+    public const int HexBits = 4;
+
+    // words with a meaning
+    public const string WordCq = "CQ";
+    public const string WordCqSp = "CQ ";
+    public const string WordCqMod = "CQ_";                    // CQ with a modifier: "CQ DX" becomes CQ_DX
+    public const string WordDe = "DE";
+    public const string WordQrz = "QRZ";
+    public const string WordRrr = "RRR";
+    public const string WordRr73 = "RR73";
+    public const string Word73 = "73";
+    public const string WordR = "R";
+    public const string WordRSp = "R ";
+    public const string WordTu = "TU;";
+    public const string WordTuSp = "TU; ";
+    public const string WordRr73Next = "RR73;";               // DXpedition: one gets RR73, the next a report
     public const string UnknownCall = "<...>";
     public const string PlaceholderCall = "QU1RK";
+    public const string BadCq = "CQ <";
+    public const string AnyCq = "CQ K1ABC FN42";              // any message that starts with CQ
+    public const string SuffixP = "/P";
+    public const string SuffixR = "/R";
 
     // ==== 5  message fields ======================================================
 
@@ -243,8 +271,18 @@ internal static class Constants
     public const int TokenCqAbc = 1003;                       // CQ with 1 to 4 letters ...
     public const int TokenCqAbcLast = 532443;
     public const int Call58Bits = 58;                         // a whole callsign
+    public const int CallAreaMin = 2;                         // place of the digit of a standard callsign: 2nd ...
+    public const int CallAreaMax = 3;                         // ... or 3rd character
+    public const int CallSuffixMax = 3;                       // letters after it
+    public const int CqNumDigits = 3;                         // CQ 000 to CQ 999
+    public const int CqAbcLen = 4;                            // CQ A to CQ ZZZZ
 
     // grid locators
+    public const int Grid4Len = 4;
+    public const int Grid6Len = 6;
+    public const int GridFields = 18;                         // A to R
+    public const char GridFieldLast = 'R';
+    public const char GridSubsquareLast = 'X';
     public const int Grid4Bits = 15;
     public const int Grid6Bits = 25;
     public const int MaxGrid4 = 32400;                        // 18*18*10*10; larger values are reports
@@ -264,6 +302,21 @@ internal static class Constants
     public const int ReportWrapMin = -50;
     public const int ReportWrapMax = -31;
 
+    // words of each kind of message; those with one more for R have it as the last
+    public const int DxpWords = 5;
+    public const int FdWordsMin = 4;
+    public const int FdWordsMax = 5;
+    public const int WsprWords = 2;
+    public const int WsprWordsGrid = 3;
+    public const int StdWordsMin = 2;
+    public const int StdWordsMax = 4;
+    public const int RttyWords = 4;                           // without TU; and R
+    public const int RttyWordsMax = 6;
+    public const int NonstdWordsMin = 2;
+    public const int NonstdWordsMax = 3;
+    public const int VhfWordsMin = 4;
+    public const int VhfWordsMax = 5;
+
     public const int DxpReportBits = 5;                       // DXpedition: (dB + 30)/2
     public const int DxpReportOffset = 30;
     public const int DxpReportMax = 31;
@@ -272,12 +325,30 @@ internal static class Constants
     public const int FdTxMax = 32;
     public const int FdClassBits = 3;
     public const int FdSectionBits = 7;
+    public const int FdEntryMin = 2;                          // characters of transmitters and class
+    public const int FdEntryMax = 3;
+    public const char FdClassLast = 'H';
+    /// <summary>The sections of ARRL Field Day.</summary>
+    public const string Sections = "AB AK AL AR AZ BC CO CT DE EB EMA ENY EPA EWA GA GH IA ID IL IN KS KY LA LAX NS MB MDC ME MI MN " +
+        "MO MS MT NC ND NE NFL NH NL NLI NM NNJ NNY TER NTX NV OH OK ONE ONN ONS OR ORG PAC PR QC RI SB " +
+        "SC SCV SD SDG SF SFL SJV SK SNJ STX SV TN UT VA VI VT WCF WI WMA WNY WPA WTX WV WWA WY DX PE NB";
+    /// <summary>The states and provinces of RTTY Roundup. X01 to X99 follow.</summary>
+    public const string States = "AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY " +
+        "NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY NB NS QC ON MB SK AB BC NWT NF LB NU YT " +
+        "PEI DC DR FR GD GR OV ZH ZL";
+    public const char RttyOtherPrefix = 'X';
+    public const int RttyOtherMax = 99;
     public const int TelemetryDigits = 18;                    // hexadecimal
     public const int TelemetryGroup = 6;
     public static readonly int[] TelemetryBits = [23, 24, 24];
     public const int WsprDbmBits = 5;                         // WSPR-type messages
     public const int WsprDbmMax = 60;
     public const double WsprDbmScale = 0.3;
+    public const int WsprDbmLen = 2;                          // digits
+    public const int WsprCallMin = 5;                         // length of a callsign with a prefix or suffix
+    public const int WsprCallMax = 10;
+    public const int WsprAffixLen = 3;                        // characters of a prefix or suffix
+    public const int WsprSuffix2Len = 2;                      // a suffix of 3 characters ends with a digit, a shorter one need not
     public const int WsprPrefixBits = 16;
     public const int WsprPrefixes = 46656;                    // 36^3; larger values are suffixes
     public const int WsprKindBit = 48;                        // two bits that tell the kinds apart
@@ -285,9 +356,11 @@ internal static class Constants
     public const int RttyReportBits = 3;
     public const int RttyReportMax = 7;
     public const int RttyReportBase = 529;                    // 529 to 599 are sent as 0 to 7
+    public const int RttyReportStep = 10;
     public const int RttyExchBits = 13;
     public static readonly string[] NonstdEnds = ["", " RRR", " RR73", " 73"];      // nonstandard callsigns
     public const int NonstdReportBits = 2;
+    public const int NonstdCqMin = 5;                         // length of the shortest nonstandard callsign after CQ
     public const int VhfExchMin = 520001;                     // EU VHF contest: a report of 52 to 59 and a serial number
     public const int VhfExchMax = 594095;
     public const int VhfExchDiv = 10000;
@@ -305,10 +378,83 @@ internal static class Constants
     public const int BasebandMultift8 = 235;
     public const int SpacingDefault = 55;                     // Hz
     public const int Multift8MaxMessages = 254;
+
+    // ==== 7  command line, files and exit codes ==================================
+
+    public const string StdStream = "-";                      // standard input or output
+    public const string OptShort = "-";                       // before the letter of an option
+    public const string OptLong = "--";                       // before the name of an option; alone it ends the options
+    public const string ValueNumber = "N";                    // kinds of option value, as the help shows them
+    public const string ValueReal = "F";
+    public const string ValueOn = "on";
+    public const string ValueOff = "off";
+
+    // decoder
+    public const string OptPng = "--png";
+    public const string OptPngFile = "--png=";
+    public const string OptRefineFix = "--refine-fix";
+    public const string OptThreads = "--threads";
+    public const string OptThreadsValue = "--threads=";
+    public const string ExtWav = ".wav";
+    public const string ExtPng = ".png";
+    public const string CsvHeader = "filename, index, message, sync, SNR, dr, freq, nap, qual\n";
+    public const string EnvSpectrogram = "FT8_SPECTROGRAM";
+    public const string EnvSpecFmin = "FT8_SPEC_FMIN";
+    public const string EnvSpecFmax = "FT8_SPEC_FMAX";
+    public const string EnvSpecMin = "FT8_SPEC_MIN";
+    public const string EnvSpecMax = "FT8_SPEC_MAX";
+    public const string EnvSpecRowpx = "FT8_SPEC_ROWPX";
+    public const string EnvSpecFlattime = "FT8_SPEC_FLATTIME";
+    public const string EnvSpecMarks = "FT8_SPEC_MARKS";
+    public const string EnvSpecBox = "FT8_SPEC_BOX";
+    public const string EnvSpecLabels = "FT8_SPEC_LABELS";
+    public const string EnvSpecRuler = "FT8_SPEC_RULER";
+    public const string EnvSpecSync = "FT8_SPEC_SYNC";
+    public const string EnvSpecSyncmax = "FT8_SPEC_SYNCMAX";
+    public const string EnvSpecSynch = "FT8_SPEC_SYNCH";
+    public const string EnvSpecDebug = "FT8_SPEC_DEBUG";
+
+    // encoder
+    public const string CmdFt8 = "ft8";
+    public const string CmdMultift8 = "multift8";
+    public const string OptHelp = "help";
+    public const string OptHelpLong = "--help";
+    public const string OptHelpShort = "-h";
+    public const string OptVerbose = "verbose";
+    public const string OptSampleRate = "sample-rate";
+    public const string OptBaseband = "baseband";
+    public const string OptSpeedup = "speedup";
+    public const string OptSingleChannel = "single-channel";
+    public const string OptSpacing = "spacing";
+    public const string ArgOutput = "output-file-name";
+    public const string ArgSource = "source-file-name";
+    public const string ArgMessage = "message";
+    public const int SpeedupDefault = 1;
+    public const int SpeedupMax = int.MaxValue/RateHigh;
+    public const int WordsNeeded = 2;                         // the output file, and the message or its file
+
+    // WAV files
+    public static ReadOnlySpan<byte> WavRiff => "RIFF"u8;
+    public static ReadOnlySpan<byte> WavWave => "WAVE"u8;
+    public static ReadOnlySpan<byte> WavFmt => "fmt "u8;
+    public static ReadOnlySpan<byte> WavData => "data"u8;
+    public const int WavTagLen = 4;
+    public const int WavRiffLen = 12;                         // RIFF, size, WAVE
+    public const int WavChunkLen = 8;                         // tag, size
+    public const int WavFmtLen = 16;
+    public const int WavFmtChannels = 2;                      // byte offsets in the fmt chunk
+    public const int WavFmtRate = 4;
+    public const int WavFmtByteRate = 8;
+    public const int WavFmtFrame = 12;
+    public const int WavFmtBits = 14;
+    public const int WavHeaderLen = 44;
+    public const int WavPcm = 1;
+    public const int WavMono = 1;
+    public const int SampleBits = 16;
+    public const int SampleBytes = 2;
     public const int SampleMax = 32767;
 
-    // ==== 7  exit codes of the programs ==========================================
-
+    // exit codes
     public const int ExitOk = 0;
     public const int ExitBadInput = 1;                        // decoder: the WAV; encoder: an option
     public const int ExitUsage = 2;
@@ -320,11 +466,21 @@ internal static class Constants
 
     // ==== 8  spectrogram =========================================================
 
+    // default settings
+    public const double DefaultLowFrequency = 0;              // Hz
+    public const double DefaultHighFrequency = 4000;
+    public const double DefaultDarkest = -8;                  // dB relative to the noise
+    public const double DefaultBrightest = 24;
+    public const int DefaultRowPixels = 2;
+    public const double DefaultSyncMaximum = 6;
+    public const int DefaultSyncHeight = 90;
+
     // noise reference
     public const double P10ToMean = 1/0.105361;               // 10th percentile of noise power to its mean
     public const double MedianDb = 1.6;                       // median of noise, dB below the mean
     public const double SilentRow = 1e-6;                     // a row is silent below this share of the median
     public const int MinRows = 8;
+    public const int MinFfts = 4;                             // recordings shorter than this are drawn whole
     public const int NoiseQuantile = 10;                      // 1/10
     public const double TinyPower = 1e-20;
 
@@ -339,6 +495,7 @@ internal static class Constants
     public const int LabelStep = 20;
     public const int LabelGap = 4;
     public const int LabelChars = 39;
+    public const int LabelEdge = 3;                           // a label is this much narrower than the picture
     public const int SyncDim = 3;                             // the background of the sync curve is 1/3 as bright
     public const int SyncDash = 3;
     public const int SyncMinHeight = 8;
@@ -357,11 +514,35 @@ internal static class Constants
     public const int ColBox = 253;
     public const int ColSync = 254;
     public const int ColThreshold = 255;
+    public const int Rgb = 3;
+    /// <summary>From navy over blue, grey and yellow to red: position, red, green, blue.</summary>
+    public static readonly double[][] Gradient = [[0, 0, 0, 36], [0.18, 8, 16, 150], [0.38, 22, 36, 210], [0.55, 70, 110, 205],
+        [0.66, 170, 185, 190], [0.76, 236, 232, 120], [0.86, 255, 224, 40], [0.94, 255, 150, 10], [1, 214, 26, 20]];
+    public static ReadOnlySpan<byte> RgbTick => [190, 190, 190];
+    public static ReadOnlySpan<byte> RgbText => [255, 255, 255];
+    public static ReadOnlySpan<byte> RgbTextBack => [12, 12, 28];
+    public static ReadOnlySpan<byte> RgbBox => [255, 0, 255];
+    public static ReadOnlySpan<byte> RgbSync => [255, 255, 255];
+    public static ReadOnlySpan<byte> RgbThreshold => [140, 140, 150];
+
+    // PNG files
+    public static ReadOnlySpan<byte> PngSignature => [137, 80, 78, 71, 13, 10, 26, 10];
+    public static ReadOnlySpan<byte> PngIhdr => "IHDR"u8;
+    public static ReadOnlySpan<byte> PngPlte => "PLTE"u8;
+    public static ReadOnlySpan<byte> PngIdat => "IDAT"u8;
+    public static ReadOnlySpan<byte> PngIend => "IEND"u8;
+    public const int PngIhdrLen = 13;
+    public const int PngIhdrHeight = 4;                       // byte offsets in it, after the width at 0
+    public const int PngIhdrDepth = 8;
+    public const int PngIhdrColor = 9;                        // the rest is 0: deflate, no filter, not interlaced
+    public const byte PngBitDepth = 8;
+    public const byte PngColorPalette = 3;
+    public const uint Crc32Poly = 0xedb88320;
 
     // ==== 9  implementation ======================================================
 
     public const int DefaultThreads = 4;
-    public const string ThreadsVariable = "FT8_NTHREADS";
+    public const string EnvThreads = "FT8_NTHREADS";
     public const int Alignment = 64;                          // bytes
     public const int Lanes = 8;                               // floats handled at once
     public const int CheckPad = 88;                           // LdpcM rounded up to whole vectors
@@ -377,10 +558,74 @@ internal static class Constants
     public const int AudioLength = LeadIn + BandFft;          //   ... or run past its end
     public const int RestLength = SlotSamples + 2;            // samples of the rest that the refinement measures
     public const int CodeWords = 3;                           // 64-bit words of a codeword
+    public const int CodeWordBits = 64;
+    public const int CodeWordShift = 6;                       // bit i is in word i >> CodeWordShift ...
+    public const int CodeWordMask = CodeWordBits - 1;         // ... at i & CodeWordMask
+    public const ulong LowHalf = 0xffffffff;                  // start of a 64x64 bit transposition
     public const int ParityBytes = 11;                        // bytes of its parity bits
+    public const int ByteBits = 8;
+    public const int ByteValues = 1 << ByteBits;
+    public const int ByteMask = ByteValues - 1;
     public const float OsdRounding = 1.0001f;                 // sums within this factor are compared exactly
     public const int RadixIndexBits = 11;                     // sorting, see Ranking
     public const int RadixMax = 1 << RadixIndexBits;
     public const int RadixBits = 8;
     public const int RadixPasses = 4;
+    public const uint FloatSignBit = 0x80000000;
+    public const uint FloatInfBits = 0x7f800000;              // the bits of +infinity; larger ones, without sign, are NaNs
+
+    // ==== 10  mathematics ========================================================
+
+    public const float HalfSqrt2 = 0.70710678f;               // cos 45
+    public const float DbPerBel = 10;                         // dB = 10 log10(ratio) ...
+    public const float BelPerDb = 0.1f;                       // ... and ratio = 10^(dB/10)
+    public const float Percent = 0.01f;
+
+    // tanh x = x (P1 + P3 x^2 + ... + P13 x^12)/(Q0 + Q2 x^2 + Q4 x^4 + Q6 x^6) for |x| <= TanhLimit; beyond it tanh
+    // is 1 to float accuracy
+    public const float TanhLimit = 7.90531110763549805f;
+    public const float TanhP1 = 4.89352455891786e-03f;
+    public const float TanhP3 = 6.37261928875436e-04f;
+    public const float TanhP5 = 1.48572235717979e-05f;
+    public const float TanhP7 = 5.12229709037114e-08f;
+    public const float TanhP9 = -8.60467152213735e-11f;
+    public const float TanhP11 = 2.00018790482477e-13f;
+    public const float TanhP13 = -2.76076847742355e-16f;
+    public const float TanhQ0 = 4.89352518554385e-03f;
+    public const float TanhQ2 = 2.26843463243900e-03f;
+    public const float TanhQ4 = 1.18534705686654e-04f;
+    public const float TanhQ6 = 1.19825839466702e-06f;
+
+    // atanh in straight pieces, as in WSJT-X: (x - offset)/slope between the limits, and AtanhMax above the last one
+    public const float AtanhLimit1 = 0.664f;
+    public const float AtanhLimit2 = 0.9217f;
+    public const float AtanhLimit3 = 0.9951f;
+    public const float AtanhLimit4 = 0.9998f;
+    public const float AtanhOffset2 = 0.4064f;                // the first piece starts at 0
+    public const float AtanhOffset3 = 0.8378f;
+    public const float AtanhOffset4 = 0.9914f;
+    public const float AtanhSlope1 = 0.83f;
+    public const float AtanhSlope2 = 0.322f;
+    public const float AtanhSlope3 = 0.0524f;
+    public const float AtanhSlope4 = 0.0012f;
+    public const float AtanhMax = 7;
+
+    // sine and cosine: x less the nearest multiple of pi/2, which is subtracted in three parts, then a polynomial
+    public const float TwoOverPi = 0.636619772367581f;
+    public const float HalfPiA = 1.5703125f;
+    public const float HalfPiB = 4.837512969970703e-4f;
+    public const float HalfPiC = 7.549789948768648e-8f;
+    public const float SinX3 = -1.6666654611e-1f;
+    public const float SinX5 = 8.3321608736e-3f;
+    public const float SinX7 = -1.9515295891e-4f;
+    public const float CosX2 = -0.5f;
+    public const float CosX4 = 4.166664568298827e-2f;
+    public const float CosX6 = -1.388731625493765e-3f;
+    public const float CosX8 = 2.443315711809948e-5f;
+    public const int SignShift = 30;                          // from bit 1 to the sign bit of a float
+
+    // the error function: a power series below ErfSeriesEnd, a continued fraction above it
+    public const double ErfSeriesEnd = 2.5;
+    public const double ErfPrecision = 1e-17;                 // of the last term
+    public const int ErfFractions = 60;
 }

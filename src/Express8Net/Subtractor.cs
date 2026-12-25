@@ -11,10 +11,10 @@ internal static class Gfsk
     private static double Erf(double x)
     {
         double z = Math.Abs(x), result;
-        if (z < 2.5)                                          // power series
+        if (z < ErfSeriesEnd)                                 // power series
         {
             double term = z, sum = z;
-            for (int n = 1; Math.Abs(term) > 1e-17*sum; n++)
+            for (int n = 1; Math.Abs(term) > ErfPrecision*sum; n++)
             {
                 term *= -z*z/n;
                 sum += term/(2*n + 1);
@@ -24,7 +24,7 @@ internal static class Gfsk
         else                                                  // continued fraction
         {
             double f = 0;
-            for (int n = 60; n > 0; n--) f = n/2.0/(z + f);
+            for (int n = ErfFractions; n > 0; n--) f = n/2.0/(z + f);
             result = 1 - Math.Exp(-z*z)/((z + f)*Math.Sqrt(Math.PI));
         }
         return x < 0 ? -result : result;
@@ -164,17 +164,16 @@ internal sealed unsafe class Subtractor(Workers workers)
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static (Vector256<float> Sin, Vector256<float> Cos) SinCos(Vector256<float> x)
     {
-        Vector256<int> n = Vector256.ConvertToInt32Native(x*Simd.All(0.636619772367581f) + Simd.All(0.5f));
+        Vector256<int> n = Vector256.ConvertToInt32Native(x*Simd.All(TwoOverPi) + Simd.All(0.5f));
         Vector256<float> k = Vector256.ConvertToSingle(n);
-        x = x - k*Simd.All(1.5703125f) - k*Simd.All(4.837512969970703e-4f) - k*Simd.All(7.549789948768648e-8f);
+        x = x - k*Simd.All(HalfPiA) - k*Simd.All(HalfPiB) - k*Simd.All(HalfPiC);
         Vector256<float> y = x*x;
-        Vector256<float> s = x + x*y*(Simd.All(-1.6666654611e-1f) + y*(Simd.All(8.3321608736e-3f) + y*Simd.All(-1.9515295891e-4f)));
-        Vector256<float> c = Simd.All(1) - y*Simd.All(0.5f)
-            + y*y*(Simd.All(4.166664568298827e-2f) + y*(Simd.All(-1.388731625493765e-3f) + y*Simd.All(2.443315711809948e-5f)));
+        Vector256<float> s = x + x*y*(Simd.All(SinX3) + y*(Simd.All(SinX5) + y*Simd.All(SinX7)));
+        Vector256<float> c = Simd.All(1) + y*Simd.All(CosX2) + y*y*(Simd.All(CosX4) + y*(Simd.All(CosX6) + y*Simd.All(CosX8)));
         Vector256<int> one = Vector256.Create(1), two = Vector256.Create(2);
         Vector256<float> odd = Vector256.Equals(n & one, one).AsSingle();
         Vector256<float> sin = Vector256.ConditionalSelect(odd, c, s), cos = Vector256.ConditionalSelect(odd, s, c);
-        return (sin ^ ((n & two) << 30).AsSingle(), cos ^ (((n + one) & two) << 30).AsSingle());
+        return (sin ^ ((n & two) << SignShift).AsSingle(), cos ^ (((n + one) & two) << SignShift).AsSingle());
     }
 
     /// <summary>The phasor of symbol s, whose phase at the start is phase.</summary>

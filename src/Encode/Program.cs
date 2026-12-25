@@ -23,8 +23,8 @@ catch (Ft8MessageException error)
 static void Run(string[] args)
 {
     string command = args.FirstOrDefault("");
-    if (command is "-h" or "--help") { Console.WriteLine(Options.Usage); return; }
-    if (command is not ("ft8" or "multift8")) throw new Stop(ExitUsage, $"{(command == "" ? "" : $"unknown sub-command '{command}'\n\n")}{Options.Usage}");
+    if (command is OptHelpShort or OptHelpLong) { Console.WriteLine(Options.Usage); return; }
+    if (command is not (CmdFt8 or CmdMultift8)) throw new Stop(ExitUsage, $"{(command == "" ? "" : $"unknown sub-command '{command}'\n\n")}{Options.Usage}");
     var options = new Options(command, args[1..]);
     if (options.IsHelp) { Console.WriteLine(options.Help); return; }
 
@@ -38,7 +38,7 @@ static void Run(string[] args)
     }
     if (options.IsSingleChannel) signals = [Mix(signals)];
     WriteOutput(options.Output, WavFile.Create(options.Rate*options.Speedup, [.. signals]));
-    if (options.IsVerbose && options.Output != Options.Stream) Console.Error.WriteLine($"file {options.Output} written successfully");
+    if (options.IsVerbose && options.Output != StdStream) Console.Error.WriteLine($"file {options.Output} written successfully");
 }
 
 static string[] ReadMessages(string file)
@@ -46,7 +46,7 @@ static string[] ReadMessages(string file)
     string text;
     try
     {
-        using Stream input = file == Options.Stream ? Console.OpenStandardInput() : File.OpenRead(file);
+        using Stream input = file == StdStream ? Console.OpenStandardInput() : File.OpenRead(file);
         text = new StreamReader(input, Encoding.Latin1).ReadToEnd();
     }
     catch (Exception error) when (error is IOException or UnauthorizedAccessException) { throw new Stop(ExitInput, $"cannot read {file}: {error.Message}"); }
@@ -71,7 +71,7 @@ static void WriteOutput(string file, byte[] data)
 {
     try
     {
-        using Stream output = file == Options.Stream ? Console.OpenStandardOutput() : new FileStream(file, FileMode.CreateNew);
+        using Stream output = file == StdStream ? Console.OpenStandardOutput() : new FileStream(file, FileMode.CreateNew);
         output.Write(data);
     }
     catch (Exception error) when (error is IOException or UnauthorizedAccessException) { throw new Stop(ExitOutput, $"cannot write {file}: {error.Message}"); }
@@ -86,7 +86,6 @@ internal sealed class Stop(int code, string message) : Exception(message)
 /// <summary>The command line of a sub-command.</summary>
 internal sealed class Options
 {
-    public const string Stream = "-";                         // standard input or output
     public const string Usage = """
         usage: express8net-encode ft8       [options] <out.wav> <message>
                express8net-encode multift8  [options] <out.wav> <messages.txt>
@@ -107,21 +106,21 @@ internal sealed class Options
     private sealed record Option(string Name, char? Short, string? Argument, string Text, string? Ft8, string? Multift8);
 
     private static readonly Option[] _all = [
-        new("help", null, null, "show help and exit immediately", "off", "off"),
-        new("verbose", 'v', null, "enable verbose output", "off", "off"),
-        new("sample-rate", 'r', "N", "the sample rate of the output file", $"{RateHigh}", $"{RateHigh}"),
-        new("baseband", 'b', "F", "the baseband freq of the signal in hertz", $"{BasebandFt8}", $"{BasebandMultift8}"),
-        new("speedup", null, "N", "speedup signal by factor", "1", null),
-        new("single-channel", 'c', null, "create a single channel output file", null, "off"),
-        new("spacing", null, "N", "spacing between transmitted signals in Hz", null, $"{SpacingDefault}")];
+        new(OptHelp, null, null, "show help and exit immediately", ValueOff, ValueOff),
+        new(OptVerbose, 'v', null, "enable verbose output", ValueOff, ValueOff),
+        new(OptSampleRate, 'r', ValueNumber, "the sample rate of the output file", $"{RateHigh}", $"{RateHigh}"),
+        new(OptBaseband, 'b', ValueReal, "the baseband freq of the signal in hertz", $"{BasebandFt8}", $"{BasebandMultift8}"),
+        new(OptSpeedup, null, ValueNumber, "speedup signal by factor", $"{SpeedupDefault}", null),
+        new(OptSingleChannel, 'c', null, "create a single channel output file", null, ValueOff),
+        new(OptSpacing, null, ValueNumber, "spacing between transmitted signals in Hz", null, $"{SpacingDefault}")];
 
     private readonly string _command;
     private readonly Dictionary<string, string> _values = [];
 
-    public bool IsMany => _command == "multift8";
-    public bool IsHelp => _values["help"] == "on";
-    public bool IsVerbose => _values["verbose"] == "on";
-    public bool IsSingleChannel => _values.GetValueOrDefault("single-channel") == "on";
+    public bool IsMany => _command == CmdMultift8;
+    public bool IsHelp => _values[OptHelp] == ValueOn;
+    public bool IsVerbose => _values[OptVerbose] == ValueOn;
+    public bool IsSingleChannel => _values.GetValueOrDefault(OptSingleChannel) == ValueOn;
     public int Rate { get; }
     public double Baseband { get; }
     public int Speedup { get; }
@@ -135,11 +134,11 @@ internal sealed class Options
     {
         get
         {
-            string name = IsMany ? "source-file-name" : "message", text = IsMany ? "the path to the source file, - for stdin" : "the message to transmit";
-            return $"usage: express8net-encode {_command} [OPTION]... <output-file-name> <{name}>\n\nwith parameters\n"
-                + $" <output-file-name> the path to the output file, - for stdout\n <{name}> {text}\nwhere OPTION is zero or more of\n"
+            string name = IsMany ? ArgSource : ArgMessage, text = IsMany ? "the path to the source file, - for stdin" : "the message to transmit";
+            return $"usage: express8net-encode {_command} [OPTION]... <{ArgOutput}> <{name}>\n\nwith parameters\n"
+                + $" <{ArgOutput}> the path to the output file, - for stdout\n <{name}> {text}\nwhere OPTION is zero or more of\n"
                 + string.Join('\n', _all.Where(option => DefaultOf(option) is not null).Select(option =>
-                    $" {(option.Short is null ? "" : $"-{option.Short}, ")}--{option.Name}{(option.Argument is null ? "" : " " + option.Argument)} {option.Text} [default: {DefaultOf(option)}]"));
+                    $" {(option.Short is null ? "" : $"{OptShort}{option.Short}, ")}{OptLong}{option.Name}{(option.Argument is null ? "" : " " + option.Argument)} {option.Text} [default: {DefaultOf(option)}]"));
         }
     }
 
@@ -149,26 +148,26 @@ internal sealed class Options
         foreach (Option option in _all) if (DefaultOf(option) is { } standard) _values[option.Name] = standard;
         List<string> words = Parse(args);
         if (IsHelp) return;
-        (Rate, Speedup, Spacing) = (Whole("sample-rate"), Whole("speedup"), Whole("spacing"));
-        if (!double.TryParse(_values["baseband"], NumberStyles.Float, CultureInfo.InvariantCulture, out double baseband) || !double.IsFinite(baseband))
+        (Rate, Speedup, Spacing) = (Whole(OptSampleRate), Whole(OptSpeedup), Whole(OptSpacing));
+        if (!double.TryParse(_values[OptBaseband], NumberStyles.Float, CultureInfo.InvariantCulture, out double baseband) || !double.IsFinite(baseband))
         {
-            throw Bad($"--baseband needs a number, not {_values["baseband"]}");
+            throw Bad($"{OptLong}{OptBaseband} needs a number, not {_values[OptBaseband]}");
         }
         Baseband = baseband;
         if (Rate is not (RateLow or RateHigh)) throw Bad($"sample rate must be {RateLow} or {RateHigh}, not {Rate}");
         if (Baseband < BasebandMin) throw Bad(string.Create(CultureInfo.InvariantCulture, $"baseband freq must be at least {BasebandMin} Hz, not {Baseband} Hz"));
-        if (_values.ContainsKey("speedup") && Speedup is 0 or > int.MaxValue/RateHigh) throw Bad($"--speedup must be from 1 to {int.MaxValue/RateHigh}");
-        if (words.Count < 2 || (IsMany && words.Count > 2)) throw Bad($"{(words.Count > 2 ? "too many" : "not enough")} arguments\n{Help}");
+        if (_values.ContainsKey(OptSpeedup) && Speedup is 0 or > SpeedupMax) throw Bad($"{OptLong}{OptSpeedup} must be from 1 to {SpeedupMax}");
+        if (words.Count < WordsNeeded || (IsMany && words.Count > WordsNeeded)) throw Bad($"{(words.Count > WordsNeeded ? "too many" : "not enough")} arguments\n{Help}");
         (Output, Words) = (words[0], [.. words[1..]]);
-        if (Output != Stream && File.Exists(Output)) throw Bad($"file {Output} already exists, not overwriting");
+        if (Output != StdStream && File.Exists(Output)) throw Bad($"file {Output} already exists, not overwriting");
     }
 
     private static Stop Bad(string message) => new(ExitBadInput, message);
 
     private int Whole(string name)
     {
-        if (!_values.TryGetValue(name, out string? text)) return name == "speedup" ? 1 : 0;
-        return int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int value) ? value : throw Bad($"--{name} needs a whole number, not {text}");
+        if (!_values.TryGetValue(name, out string? text)) return name == OptSpeedup ? SpeedupDefault : 0;
+        return int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int value) ? value : throw Bad($"{OptLong}{name} needs a whole number, not {text}");
     }
 
     /// <summary>Takes the options out: --name value, --name=value, -n value, -nvalue, and -cv for several without a value.</summary>
@@ -180,21 +179,21 @@ internal sealed class Options
         for (int i = 0; i < args.Length; i++)
         {
             string arg = args[i];
-            if (arg == "--") { words.AddRange(args[(i + 1)..]); break; }
+            if (arg == OptLong) { words.AddRange(args[(i + 1)..]); break; }
             string Next(string name) => ++i < args.Length ? args[i] : throw Bad($"{name} needs a value");
-            if (arg.StartsWith("--", StringComparison.Ordinal))
+            if (arg.StartsWith(OptLong, StringComparison.Ordinal))
             {
-                string[] parts = arg[2..].Split('=', 2);
+                string[] parts = arg[OptLong.Length..].Split('=', 2);
                 Option option = Find(o => o.Name == parts[0], arg);
-                if (option.Argument is null && parts.Length > 1) throw Bad($"--{option.Name} takes no value");
-                _values[option.Name] = option.Argument is null ? "on" : parts.Length > 1 ? parts[1] : Next(arg);
+                if (option.Argument is null && parts.Length > 1) throw Bad($"{OptLong}{option.Name} takes no value");
+                _values[option.Name] = option.Argument is null ? ValueOn : parts.Length > 1 ? parts[1] : Next(arg);
             }
-            else if (arg is ['-', _, ..])
+            else if (arg.StartsWith(OptShort, StringComparison.Ordinal) && arg != StdStream)
             {
                 for (int k = 1; k < arg.Length; k++)
                 {
-                    Option option = Find(o => o.Short == arg[k], $"-{arg[k]}");
-                    _values[option.Name] = option.Argument is null ? "on" : k + 1 < arg.Length ? arg[(k + 1)..] : Next($"-{arg[k]}");
+                    Option option = Find(o => o.Short == arg[k], $"{OptShort}{arg[k]}");
+                    _values[option.Name] = option.Argument is null ? ValueOn : k + 1 < arg.Length ? arg[(k + 1)..] : Next($"{OptShort}{arg[k]}");
                     if (option.Argument is not null) break;
                 }
             }

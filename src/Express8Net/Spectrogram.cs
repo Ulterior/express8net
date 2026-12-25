@@ -8,15 +8,15 @@ namespace Express8Net;
 public sealed record SpectrogramOptions
 {
     /// <summary>Lower end of the picture in Hz. One pixel is 3.125 Hz.</summary>
-    public double LowFrequency { get; init; } = 0;
+    public double LowFrequency { get; init; } = DefaultLowFrequency;
     /// <summary>Upper end of the picture in Hz, up to 6000.</summary>
-    public double HighFrequency { get; init; } = 4000;
+    public double HighFrequency { get; init; } = DefaultHighFrequency;
     /// <summary>Level of the darkest colour, in dB relative to the noise.</summary>
-    public double Darkest { get; init; } = -8;
+    public double Darkest { get; init; } = DefaultDarkest;
     /// <summary>Level of the brightest colour, in dB relative to the noise.</summary>
-    public double Brightest { get; init; } = 24;
+    public double Brightest { get; init; } = DefaultBrightest;
     /// <summary>Height in pixels of each 0.04 s, 1 to 8.</summary>
-    public int RowPixels { get; init; } = 2;
+    public int RowPixels { get; init; } = DefaultRowPixels;
     /// <summary>Even out level changes over time, such as noise bursts.</summary>
     public bool EvenOut { get; init; }
     /// <summary>Draw a box around each signal.</summary>
@@ -28,9 +28,9 @@ public sealed record SpectrogramOptions
     /// <summary>Draw the match with the sync tones at the bottom.</summary>
     public bool SyncCurve { get; init; } = true;
     /// <summary>Value at the top of that curve.</summary>
-    public double SyncMaximum { get; init; } = 6;
+    public double SyncMaximum { get; init; } = DefaultSyncMaximum;
     /// <summary>Height of that curve in pixels.</summary>
-    public int SyncHeight { get; init; } = 90;
+    public int SyncHeight { get; init; } = DefaultSyncHeight;
 }
 
 /// <summary>Levels of one column of a spectrogram, as power.</summary>
@@ -65,28 +65,25 @@ public sealed unsafe class Spectrogram
 
     // ---- palette ---------------------------------------------------------------------------
 
-    // a gradient from navy over blue, grey and yellow to red: position, red, green, blue
-    private static readonly double[][] _gradient = [[0, 0, 0, 36], [0.18, 8, 16, 150], [0.38, 22, 36, 210], [0.55, 70, 110, 205],
-        [0.66, 170, 185, 190], [0.76, 236, 232, 120], [0.86, 255, 224, 40], [0.94, 255, 150, 10], [1, 214, 26, 20]];
     private static readonly byte[] _palette = MakePalette();
 
     private static byte[] MakePalette()
     {
-        var palette = new byte[3*PaletteSize];
+        var palette = new byte[Rgb*PaletteSize];
         for (int i = 0; i < GradientSize; i++)
         {
             double t = i/(GradientSize - 1.0);
-            int k = Math.Clamp(Array.FindIndex(_gradient, point => t <= point[0]), 1, _gradient.Length - 1);
-            double[] a = _gradient[k - 1], b = _gradient[k];
-            for (int j = 0; j < 3; j++) palette[3*i + j] = (byte)(a[j + 1] + (t - a[0])/(b[0] - a[0])*(b[j + 1] - a[j + 1]) + 0.5);
+            int k = Math.Clamp(Array.FindIndex(Gradient, point => t <= point[0]), 1, Gradient.Length - 1);
+            double[] a = Gradient[k - 1], b = Gradient[k];
+            for (int j = 0; j < Rgb; j++) palette[Rgb*i + j] = (byte)(a[j + 1] + (t - a[0])/(b[0] - a[0])*(b[j + 1] - a[j + 1]) + 0.5);
         }
-        void Set(int colour, byte red, byte green, byte blue) => ((byte[])[red, green, blue]).CopyTo(palette, 3*colour);
-        Set(ColTick, 190, 190, 190);
-        Set(ColText, 255, 255, 255);
-        Set(ColTextBack, 12, 12, 28);
-        Set(ColBox, 255, 0, 255);
-        Set(ColSync, 255, 255, 255);
-        Set(ColThreshold, 140, 140, 150);
+        void Set(int colour, ReadOnlySpan<byte> rgb) => rgb.CopyTo(palette.AsSpan(Rgb*colour));
+        Set(ColTick, RgbTick);
+        Set(ColText, RgbText);
+        Set(ColTextBack, RgbTextBack);
+        Set(ColBox, RgbBox);
+        Set(ColSync, RgbSync);
+        Set(ColThreshold, RgbThreshold);
         return palette;
     }
 
@@ -149,7 +146,7 @@ public sealed unsafe class Spectrogram
     private static (int First, int Last) UsedSamples(ReadOnlySpan<float> samples)
     {
         int first = samples.IndexOfAnyExcept(0f), last = samples.LastIndexOfAnyExcept(0f);
-        return first < 0 || last - first + 1 < 4*SpecFft ? (0, samples.Length - 1) : (first + SpecBins, last - SpecBins);
+        return first < 0 || last - first + 1 < MinFfts*SpecFft ? (0, samples.Length - 1) : (first + SpecBins, last - SpecBins);
     }
 
     private static int Round(double x) => (int)Math.Floor(x + 0.5);
@@ -214,7 +211,7 @@ public sealed unsafe class Spectrogram
         var db = new float[width];
         for (int r = 0; r < rows; r++)
         {
-            for (int i = 0; i < width; i++) db[i] = (float)(10*Math.Log10(Math.Max(power[r*width + i], TinyPower)/noise[i]));
+            for (int i = 0; i < width; i++) db[i] = (float)(DbPerBel*Math.Log10(Math.Max(power[r*width + i], TinyPower)/noise[i]));
             double offset = options.EvenOut ? Nth(db, width >> 1) + MedianDb : 0;
             Span<byte> row = picture._pixels.AsSpan(r*rowPixels*width, width);
             for (int i = 0; i < width; i++) row[i] = (byte)(Math.Clamp((db[i] - offset - options.Darkest)/span, 0, 1)*(GradientSize - 1) + 0.5);
@@ -278,7 +275,7 @@ public sealed unsafe class Spectrogram
             if (left < 1)
             {
                 left = 1;
-                if (size > Width - 3) shown = text[..Math.Min(Math.Max((Width - 3)/GlyphAdvance, 0), text.Length)];
+                if (size > Width - LabelEdge) shown = text[..Math.Min(Math.Max((Width - LabelEdge)/GlyphAdvance, 0), text.Length)];
             }
             Fill(left - 1, top - 1, left + shown.Length*GlyphAdvance, Math.Min(top + GlyphHeight, bottom - 1), ColTextBack);
             Write(left, top, shown, ColText);
@@ -312,19 +309,16 @@ public sealed unsafe class Spectrogram
 
     // ---- PNG -------------------------------------------------------------------------------
 
-    private const uint CrcReversed = 0xedb88320;
-    private const byte BitDepth = 8, ColorPalette = 3;
-
     /// <summary>The picture as a PNG file.</summary>
     public byte[] ToPng()
     {
         using var file = new MemoryStream();
-        file.Write([137, 80, 78, 71, 13, 10, 26, 10]);
-        Span<byte> header = stackalloc byte[13];
+        file.Write(PngSignature);
+        Span<byte> header = stackalloc byte[PngIhdrLen];
         header.Clear();
         BinaryPrimitives.WriteInt32BigEndian(header, Width);
-        BinaryPrimitives.WriteInt32BigEndian(header[4..], Height);
-        (header[8], header[9]) = (BitDepth, ColorPalette);
+        BinaryPrimitives.WriteInt32BigEndian(header[PngIhdrHeight..], Height);
+        (header[PngIhdrDepth], header[PngIhdrColor]) = (PngBitDepth, PngColorPalette);
         using var data = new MemoryStream();
         using (var zip = new ZLibStream(data, CompressionLevel.Optimal, leaveOpen: true))
         {
@@ -334,16 +328,16 @@ public sealed unsafe class Spectrogram
                 zip.Write(_pixels, y*Width, Width);
             }
         }
-        WriteChunk(file, "IHDR"u8, header);
-        WriteChunk(file, "PLTE"u8, _palette);
-        WriteChunk(file, "IDAT"u8, data.ToArray());
-        WriteChunk(file, "IEND"u8, []);
+        WriteChunk(file, PngIhdr, header);
+        WriteChunk(file, PngPlte, _palette);
+        WriteChunk(file, PngIdat, data.ToArray());
+        WriteChunk(file, PngIend, []);
         return file.ToArray();
     }
 
     private static void WriteChunk(MemoryStream file, ReadOnlySpan<byte> name, ReadOnlySpan<byte> data)
     {
-        Span<byte> number = stackalloc byte[4];
+        Span<byte> number = stackalloc byte[sizeof(int)];
         BinaryPrimitives.WriteInt32BigEndian(number, data.Length);
         file.Write(number);
         file.Write(name);
@@ -357,7 +351,7 @@ public sealed unsafe class Spectrogram
         foreach (byte b in data)
         {
             crc ^= b;
-            for (int k = 0; k < 8; k++) crc = (crc & 1) != 0 ? CrcReversed ^ crc >> 1 : crc >> 1;
+            for (int k = 0; k < ByteBits; k++) crc = (crc & 1) != 0 ? Crc32Poly ^ crc >> 1 : crc >> 1;
         }
         return crc;
     }

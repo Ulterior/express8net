@@ -233,7 +233,7 @@ public sealed unsafe class Ft8Decoder
             {
                 Candidate candidate = candidates[i];
                 float level = _search.Noise[(int)MathF.Floor(candidate.Freq/SpecDf + 0.5f) - 1];
-                Signal? signal = CandidateDecoder.OfThread.Decode(candidate, MathF.Pow(10, 0.1f*(level - BaseRefDb)), context, out Failure failure);
+                Signal? signal = CandidateDecoder.OfThread.Decode(candidate, MathF.Pow(DbPerBel, BelPerDb*(level - BaseRefDb)), context, out Failure failure);
                 results[i] = (signal, failure);
             });
             for (int i = 0; i < results.Length; i++)
