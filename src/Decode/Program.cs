@@ -5,17 +5,20 @@ using System.Globalization;
 using System.Text;
 using Express8Net;
 
-const string Usage = "usage: express8net-decode <wav> [depth] [hashtable_file] [--png[=FILE]] [--refine-fix]";
+const string Usage = "usage: express8net-decode <wav> [depth] [hashtable_file] [--png[=FILE]] [--refine-fix] [--threads N]";
 var clock = Stopwatch.StartNew();
 
-string? picture = null;
+string? picture = null, threadsText = null;
 bool refineFix = false;
 var words = new List<string>();
-foreach (string arg in args)
+for (int i = 0; i < args.Length; i++)
 {
+    string arg = args[i];
     if (arg == "--refine-fix") refineFix = true;
     else if (arg == "--png") picture = "";
     else if (arg.StartsWith("--png=", StringComparison.Ordinal)) picture = arg["--png=".Length..];
+    else if (arg == "--threads") threadsText = ++i < args.Length ? args[i] : "";
+    else if (arg.StartsWith("--threads=", StringComparison.Ordinal)) threadsText = arg["--threads=".Length..];
     else if (arg is ['-', _, ..]) return Fail(ExitUsage, $"unknown option {arg}\n{Usage}");
     else words.Add(arg);
 }
@@ -24,6 +27,8 @@ if (words.Count == 0) return Fail(ExitUsage, Usage);
 string file = words[0], depthText = words.ElementAtOrDefault(1) ?? $"{DepthFast}";
 string? callFile = words.ElementAtOrDefault(2);
 if (depthText is not ("1" or "2" or "3")) return Fail(ExitUsage, $"depth must be 1, 2 or 3, not {depthText}\n{Usage}");
+int? threads = Threads(threadsText ?? Environment.GetEnvironmentVariable(ThreadsVariable));
+if (threadsText is not null && threads is null) return Fail(ExitUsage, $"--threads needs a whole number from 1 on\n{Usage}");
 
 short[] samples;
 try
@@ -35,7 +40,6 @@ try
 catch (InvalidDataException error) { return Fail(ExitBadInput, error.Message); }
 catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return Fail(ExitBadInput, $"cannot open {file}"); }
 
-int? threads = int.TryParse(Environment.GetEnvironmentVariable(ThreadsVariable), out int wanted) && wanted >= 1 ? wanted : null;
 var decoder = new Ft8Decoder(threads);
 if (File.Exists(callFile)) decoder.Callsigns.Load(File.ReadAllText(callFile, Encoding.Latin1));
 Ft8Message[] messages = [.. decoder.Decode(samples, new() { Depth = (DecodeDepth)(depthText[0] - '0'), RefineFix = refineFix }).Take(MaxResults)];
@@ -62,6 +66,8 @@ if (picture is not null)
 }
 Console.Error.WriteLine($"elapsed {clock.Elapsed.TotalSeconds.ToString("F3", CultureInfo.InvariantCulture)} s");
 return ExitOk;
+
+static int? Threads(string? text) => int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int count) && count >= 1 ? count : null;
 
 static int Fail(int code, string message)
 {

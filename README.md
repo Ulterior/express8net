@@ -12,6 +12,7 @@ recordings, both print exactly the same results at every depth. There is also a 
 **Contents:**
 [Quick start](#quick-start) ·
 [Library](#library) ·
+[Threads](#threads) ·
 [Decoder program](#decoder-program) ·
 [Spectrogram](#spectrogram) ·
 [Encoder program](#encoder-program) ·
@@ -91,8 +92,8 @@ It returns a list of messages in the order they were decoded, at most 200:
 | `Quality` | Near 1 is a clean decode, near 0 or negative is marginal and more likely false |
 | `AprioriType` | Type of a-priori information used, 0 if none |
 
-A decoder uses up to 4 threads. `new Ft8Decoder(threads: 1)` sets another number; the messages stay the same.
-One decoder can only decode one recording at a time. To decode several at once, use a decoder for each.
+One decoder can only decode one recording at a time. To decode several at once, use a decoder for each. See also
+[Threads](#threads).
 
 ### Known callsigns (`Apriori`)
 
@@ -124,10 +125,23 @@ decoder.Decode(samples, new() { Apriori = true, MyCall = "LY1H", HisCall = "K1AB
 `Encode` and `GetTones` throw an `Ft8MessageException` if FT8 cannot send the text exactly. Its `Sent` is what a
 receiver would show.
 
+## Threads
+
+The decoder uses 4 threads, or fewer if the computer has fewer processors. The number only changes the speed: the
+messages are always the same. To set another one:
+
+| Where | How |
+|---|---|
+| Library | `new Ft8Decoder(threads: 2)` |
+| Decoder program | `--threads 2` |
+| Decoder program, for all runs | `FT8_NTHREADS=2` in the environment. `--threads` takes precedence. |
+
+When you decode several recordings at once, one thread for each decoder is usually best.
+
 ## Decoder program
 
 ```
-express8net-decode <wav> [depth] [hashtable_file] [--png[=FILE]] [--refine-fix]
+express8net-decode <wav> [depth] [hashtable_file] [--png[=FILE]] [--refine-fix] [--threads N]
 ```
 
 | Argument | Default | Meaning |
@@ -138,14 +152,14 @@ express8net-decode <wav> [depth] [hashtable_file] [--png[=FILE]] [--refine-fix]
 | `--png` | off | Draw a [spectrogram](#spectrogram) next to the WAV, with the extension `.png` |
 | `--png=FILE` | off | Draw it to `FILE` |
 | `--refine-fix` | off | Find a few more signals on busy bands |
+| `--threads N` | 4 | Number of [threads](#threads) |
 
-The two `--` options can stand anywhere. The others go by position, so to give a callsign file you must also give
+The `--` options can stand anywhere. The others go by position, so to give a callsign file you must also give
 the depth. **The default depth of the program is 1 (`Fast`), that of the library is `Normal`.**
 
 One line per message goes to standard output, after a header line. The columns are the members of `Ft8Message`;
 `dr` is `TimeOffset`, `nap` is `AprioriType` and `qual` is `Quality`. At most 128 messages are printed. The line
-`elapsed ...` and all error messages go to standard error. `FT8_NTHREADS` in the environment sets the number of
-threads.
+`elapsed ...` and all error messages go to standard error.
 
 ### Depth
 
@@ -175,7 +189,7 @@ format as in the C and JavaScript versions.
 |---|---|
 | 0 | Decoded, even if no message was found, or the picture or callsign file could not be written |
 | 1 | The WAV file cannot be opened or has the wrong format |
-| 2 | No arguments, an unknown option or a wrong depth |
+| 2 | No arguments, an unknown option, or a wrong depth or number of threads |
 
 ## Spectrogram
 

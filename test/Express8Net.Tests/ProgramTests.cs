@@ -68,7 +68,8 @@ public sealed class ProgramTests : IDisposable
     public void EncodeThenDecode()
     {
         Assert.Equal(0, Run("encode", ["ft8", "-r", "12000", "-b", "1000", At("one.wav"), "CQ", "LY1H", "KO24"]).Code);
-        var (code, output) = Run("decode", [At("one.wav"), "2", At("calls.txt"), "--png"]);
+        var (code, output) = Run("decode", [At("one.wav"), "--threads", "2", "2", At("calls.txt"), "--png"]);
+        Assert.Equal(output, Run("decode", ["--threads=1", At("one.wav"), "2"]).Output);
         Assert.Equal(0, code);
         string[] lines = output.ReplaceLineEndings("\n").Split('\n');
         Assert.Equal("filename, index, message, sync, SNR, dr, freq, nap, qual", lines[0]);
@@ -104,7 +105,9 @@ public sealed class ProgramTests : IDisposable
         const string Cq = "CQ G0ABC IO91";
         (string Program, string[] Args, int Code)[] cases = [
             ("decode", [], 2), ("decode", ["--nonsense", "x.wav"], 2), ("decode", [At("text.wav"), "4"], 2), ("decode", [At("text.wav")], 1),
-            ("decode", [At("missing.wav")], 1), ("encode", [], 2), ("encode", ["nonsense"], 2), ("encode", ["--help"], 0),
+            ("decode", [At("missing.wav")], 1),
+            ("decode", [At("text.wav"), "--threads", "0"], 2), ("decode", [At("text.wav"), "--threads=x"], 2), ("decode", [At("text.wav"), "--threads"], 2),
+            ("encode", [], 2), ("encode", ["nonsense"], 2), ("encode", ["--help"], 0),
             ("encode", ["ft8", "--help"], 0), ("encode", ["ft8", At("x.wav")], 1), ("encode", ["ft8", "-r", "8000", At("x.wav"), Cq], 1),
             ("encode", ["ft8", "-b", "high", At("x.wav"), Cq], 1), ("encode", ["ft8", At("text.wav"), Cq], 1),
             ("encode", ["ft8", "--spacing", "5", At("x.wav"), Cq], 1), ("encode", ["ft8", At("x.wav"), Cq, "-b"], 1),
