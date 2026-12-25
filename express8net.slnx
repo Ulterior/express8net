@@ -1,0 +1,14 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Express8Net/Express8Net.csproj" />
+  </Folder>
+  <Folder Name="/src/Decode/">
+    <Project Path="src/Decode/express8net-decode.csproj" />
+  </Folder>
+  <Folder Name="/src/Encode/">
+    <Project Path="src/Encode/express8net-encode.csproj" />
+  </Folder>
+  <Folder Name="/test/">
+    <Project Path="test/Express8Net.Tests/Express8Net.Tests.csproj" />
+  </Folder>
+</Solution>

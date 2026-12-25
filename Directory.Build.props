@@ -1,0 +1,13 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Version>1.0.0</Version>
+    <Authors>Leo, LY1H</Authors>
+    <Copyright>Copyright (C) 2026 Leo, LY1H</Copyright>
+    <RepositoryUrl>https://github.com/Ulterior/express8net</RepositoryUrl>
+  </PropertyGroup>
+</Project>

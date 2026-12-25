@@ -1,0 +1,335 @@
+// Part of express8net. License: GPL-3.0-only, see LICENSE; credits and additional terms: see NOTICE.
+using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+
+namespace Express8Net;
+
+/// <summary>The pulse that shapes the frequency of a signal.</summary>
+internal static class Gfsk
+{
+    /// <summary>The error function.</summary>
+    private static double Erf(double x)
+    {
+        double z = Math.Abs(x), result;
+        if (z < 2.5)                                          // power series
+        {
+            double term = z, sum = z;
+            for (int n = 1; Math.Abs(term) > 1e-17*sum; n++)
+            {
+                term *= -z*z/n;
+                sum += term/(2*n + 1);
+            }
+            result = 2/Math.Sqrt(Math.PI)*sum;
+        }
+        else                                                  // continued fraction
+        {
+            double f = 0;
+            for (int n = 60; n > 0; n--) f = n/2.0/(z + f);
+            result = 1 - Math.Exp(-z*z)/((z + f)*Math.Sqrt(Math.PI));
+        }
+        return x < 0 ? -result : result;
+    }
+
+    /// <summary>The pulse at t, in symbols from its middle.</summary>
+    public static double Pulse(double t)
+    {
+        double c = Math.PI*Math.Sqrt(2/Math.Log(2))*GfskBt;
+        return 0.5*(Erf(c*(t + 0.5)) - Erf(c*(t - 0.5)));
+    }
+}
+
+/// <summary>Removes a decoded signal from the audio.
+///
+/// The message gives the transmitted waveform, so the signal is c(t) a(t), with c the known unit phasor and a the
+/// unknown amplitude and phase, which only change slowly. a is estimated by low-pass filtering x(t) c*(t) with a
+/// cos^2 window of 4001 samples, and 2 Re(a c) is subtracted.
+///
+/// The filter passes a few Hz, so its output is computed at every 16th sample, with straight lines between. With
+/// cos^2(pi j/N) = 1/2 + 1/2 cos(2 pi j/N) it is a combination of three window sums (of y, y cos and y sin, y = x c*),
+/// and each comes from sums over blocks of 16 samples as the difference of two running totals.</summary>
+internal sealed unsafe class Subtractor(Workers workers)
+{
+    private const int Sums = 8, SymbolBlocks = SymbolSamples/SubBlock, Half = FilterBlocks/2, Ring = FilterBlocks + 1;
+    private const int Tasks = (Symbols + SymbolTask - 1)/SymbolTask, PhaseBlocks = SymbolSamples/PhaseBlock;
+
+    // ---- tables ----------------------------------------------------------------------------
+
+    // Phase from the pulses of the next (0), this (1) and the previous symbol (2), integrated from the start of the
+    // symbol: at the start of each phase block, and from there on.
+    private static readonly double[,] _phaseAt = new double[PulseSymbols, PhaseBlocks + 1];
+    private static readonly Memory<float> _phaseIn = new(PulseSymbols*SymbolSamples);
+    private static readonly float[] _ramp = new float[SymbolSamples/RampFraction];
+    private static readonly Memory<float> _blockCos = new(SubBlock), _blockSin = new(SubBlock), _line = new(SubBlock), _count = new(PhaseBlock);
+    private static readonly double[] _turnCos = new double[FilterBlocks], _turnSin = new double[FilterBlocks];
+    // gain at the q-th block edge from the start and from the end, where part of the window hangs over it
+    private static readonly double[] _startGain = new double[Half + 1], _stopGain = new double[Half + 1];
+
+    static Subtractor()
+    {
+        for (int part = 0; part < PulseSymbols; part++)
+        {
+            double sum = 0, atBlock = 0;
+            for (int u = 0; u < SymbolSamples; u++)
+            {
+                if (u%PhaseBlock == 0) _phaseAt[part, u/PhaseBlock] = atBlock = sum;
+                _phaseIn.At[part*SymbolSamples + u] = (float)(sum - atBlock);
+                sum += TwoPi/SymbolSamples*Gfsk.Pulse((part*SymbolSamples + u + 1)/(double)SymbolSamples - PulseSymbols/2.0);
+            }
+            _phaseAt[part, PhaseBlocks] = sum;
+        }
+        for (int i = 0; i < _ramp.Length; i++) _ramp[i] = (float)((1 - Math.Cos(TwoPi*i/(2*_ramp.Length)))/2);
+        for (int i = 0; i < SubBlock; i++)
+        {
+            _blockCos.At[i] = (float)Math.Cos(TwoPi*i/FilterLen);
+            _blockSin.At[i] = (float)Math.Sin(TwoPi*i/FilterLen);
+            _line.At[i] = i/(float)SubBlock;
+        }
+        for (int i = 0; i < PhaseBlock; i++) _count.At[i] = i;
+        for (int i = 0; i < FilterBlocks; i++) (_turnSin[i], _turnCos[i]) = Math.SinCos(TwoPi*i/FilterBlocks);
+        static double Gain(int from)
+        {
+            double over = 0;
+            for (int j = from; j <= FilterLen/2; j++) over += Math.Pow(Math.Cos(Math.PI*j/FilterLen), 2);
+            return 1/(1 - over/(FilterLen/2));
+        }
+        for (int q = 0; q <= Half; q++) (_startGain[q], _stopGain[q]) = (Gain(q*SubBlock), Gain(q*SubBlock - 1));
+    }
+
+    // ---- working memory --------------------------------------------------------------------
+
+    /// <summary>For one start time of the signal: sums over the blocks, and the amplitude at their edges.</summary>
+    private sealed class Estimate
+    {
+        public readonly Memory<float> Sums = new(SubBlocks*Subtractor.Sums), Re = new(SubBlocks + 1), Im = new(SubBlocks + 1);
+        public readonly double[] Ring = new double[Subtractor.Ring*6];
+        public Memory<float>? Rest, Z;                        // for the refinement of the start time
+    }
+
+    private readonly Memory<float> _re = new(SignalSamples), _im = new(SignalSamples);       // the phasor
+    private readonly Estimate _signal = new();
+    private readonly Estimate[] _trials = [new(), new(), new()];
+
+    // ---- the signal ------------------------------------------------------------------------
+
+    /// <summary>Removes a signal.</summary>
+    /// <param name="audio">Start of the recording. There are zeros before and after it.</param>
+    /// <param name="signal">What to remove.</param>
+    /// <param name="refine">First find the start time that leaves the least power.</param>
+    /// <param name="fix">See <see cref="PowerLeft"/>.</param>
+    public void Remove(float* audio, Signal signal, bool refine = false, bool fix = false)
+    {
+        byte[] tones = signal.Tones;
+        double speed = TwoPi*signal.Freq/SampleRate, phase = 0;
+        var phases = new double[Symbols];
+        for (int s = 0; s < Symbols; s++)
+        {
+            phases[s] = phase;
+            var (left, tone, right) = Neighbours(tones, s);
+            phase += speed*SymbolSamples + left*_phaseAt[2, PhaseBlocks] + tone*_phaseAt[1, PhaseBlocks] + right*_phaseAt[0, PhaseBlocks];
+            phase %= TwoPi;
+        }
+        int StartAt(int shift) => (int)(signal.Time*SampleRate + 1f + shift) - 1;
+        int start = StartAt(0);
+        float* at = audio + start;
+        if (!refine)
+        {
+            ForSymbols(s => { MakePhasor(s, phases[s], speed, tones); SumSymbol(at, s, _signal); });
+        }
+        else
+        {
+            ForSymbols(s => MakePhasor(s, phases[s], speed, tones));
+            var power = new float[Trials];
+            workers.Run(Trials, t => power[t] = PowerLeft(audio, StartAt((t - 1)*TrialStep), signal.Freq, fix, _trials[t]));
+            // the lowest point of a parabola through the three
+            float slope = (power[2] - power[0])/2, bend = (power[2] + power[0] - 2*power[1])/2, shift = -slope/(2*bend);
+            if (!(MathF.Abs(shift) <= 1)) return;
+            start = StartAt((int)MathF.Round(TrialStep*shift, MidpointRounding.AwayFromZero));
+            at = audio + start;
+            float* moved = at;
+            ForSymbols(s => SumSymbol(moved, s, _signal));
+        }
+        Amplitude(_signal);
+        ForSymbols(s => RemoveSymbol(audio, start, s, _signal, audio + start));
+    }
+
+    private void ForSymbols(Action<int> action) => workers.Run(Tasks, t =>
+    {
+        for (int s = t*SymbolTask; s < Math.Min((t + 1)*SymbolTask, Symbols); s++) action(s);
+    });
+
+    private static (int Left, int Tone, int Right) Neighbours(byte[] tones, int s) =>
+        (tones[Math.Max(s - 1, 0)], tones[s], tones[Math.Min(s + 1, Symbols - 1)]);
+
+    /// <summary>sin and cos of 0 ... 200</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static (Vector256<float> Sin, Vector256<float> Cos) SinCos(Vector256<float> x)
+    {
+        Vector256<int> n = Vector256.ConvertToInt32Native(x*Simd.All(0.636619772367581f) + Simd.All(0.5f));
+        Vector256<float> k = Vector256.ConvertToSingle(n);
+        x = x - k*Simd.All(1.5703125f) - k*Simd.All(4.837512969970703e-4f) - k*Simd.All(7.549789948768648e-8f);
+        Vector256<float> y = x*x;
+        Vector256<float> s = x + x*y*(Simd.All(-1.6666654611e-1f) + y*(Simd.All(8.3321608736e-3f) + y*Simd.All(-1.9515295891e-4f)));
+        Vector256<float> c = Simd.All(1) - y*Simd.All(0.5f)
+            + y*y*(Simd.All(4.166664568298827e-2f) + y*(Simd.All(-1.388731625493765e-3f) + y*Simd.All(2.443315711809948e-5f)));
+        Vector256<int> one = Vector256.Create(1), two = Vector256.Create(2);
+        Vector256<float> odd = Vector256.Equals(n & one, one).AsSingle();
+        Vector256<float> sin = Vector256.ConditionalSelect(odd, c, s), cos = Vector256.ConditionalSelect(odd, s, c);
+        return (sin ^ ((n & two) << 30).AsSingle(), cos ^ (((n + one) & two) << 30).AsSingle());
+    }
+
+    /// <summary>The phasor of symbol s, whose phase at the start is phase.</summary>
+    private void MakePhasor(int s, double phase, double speed, byte[] tones)
+    {
+        float* re = _re.At + s*SymbolSamples, im = _im.At + s*SymbolSamples;
+        float* after = _phaseIn.At, now = after + SymbolSamples, before = now + SymbolSamples, count = _count.At;
+        var (left, tone, right) = Neighbours(tones, s);
+        Vector256<float> w = Simd.All((float)speed), vl = Simd.All(left), vt = Simd.All(tone), vr = Simd.All(right);
+        for (int b = 0; b < PhaseBlocks; b++)
+        {
+            // the phase at the start of the block in double precision, then small steps in single precision
+            double p = phase + speed*(b*PhaseBlock) + left*_phaseAt[2, b] + tone*_phaseAt[1, b] + right*_phaseAt[0, b];
+            Vector256<float> start = Simd.All((float)(p - TwoPi*Math.Floor(p/TwoPi)));
+            for (int t = 0, u = b*PhaseBlock; t < PhaseBlock; t += Lanes, u += Lanes)
+            {
+                var (sin, cos) = SinCos(start + (w*Simd.Load(count + t) + (vl*Simd.Load(before + u) + vt*Simd.Load(now + u) + vr*Simd.Load(after + u))));
+                cos.Store(re + u);
+                sin.Store(im + u);
+            }
+        }
+        if (s == 0) for (int i = 0; i < _ramp.Length; i++) { re[i] *= _ramp[i]; im[i] *= _ramp[i]; }
+        if (s == Symbols - 1)
+        {
+            for (int i = 0, u = SymbolSamples - _ramp.Length; i < _ramp.Length; i++, u++) { re[u] *= 1 - _ramp[i]; im[u] *= 1 - _ramp[i]; }
+        }
+    }
+
+    // ---- the filter ------------------------------------------------------------------------
+
+    /// <summary>For each block of 16 samples of y = x c*, with x from at on: the sums of y, y cos and y sin.</summary>
+    private void SumSymbol(float* at, int s, Estimate estimate)
+    {
+        float* x = at + s*SymbolSamples, re = _re.At + s*SymbolSamples, im = _im.At + s*SymbolSamples;
+        float* sums = estimate.Sums.At + s*SymbolBlocks*Sums;
+        Vector256<float> c0 = Simd.Load(_blockCos.At), c1 = Simd.Load(_blockCos.At + Lanes), s0 = Simd.Load(_blockSin.At), s1 = Simd.Load(_blockSin.At + Lanes);
+        for (int i = 0; i < SymbolSamples; i += SubBlock, sums += Sums)
+        {
+            Vector256<float> x0 = Simd.Load(x + i), x1 = Simd.Load(x + i + Lanes);
+            Vector256<float> r0 = x0*Simd.Load(re + i), r1 = x1*Simd.Load(re + i + Lanes);
+            Vector256<float> q0 = x0*Simd.Load(im + i), q1 = x1*Simd.Load(im + i + Lanes);
+            sums[0] = Simd.Sum(r0 + r1);
+            sums[1] = -Simd.Sum(q0 + q1);
+            sums[2] = Simd.Sum(r0*c0 + r1*c1);
+            sums[3] = -Simd.Sum(q0*c0 + q1*c1);
+            sums[4] = Simd.Sum(r0*s0 + r1*s1);
+            sums[5] = -Simd.Sum(q0*s0 + q1*s1);
+        }
+    }
+
+    /// <summary>The amplitude of the signal at the edges of the blocks.</summary>
+    private static void Amplitude(Estimate estimate)
+    {
+        float* sums = estimate.Sums.At, re = estimate.Re.At, im = estimate.Im.At;
+        fixed (double* ring = estimate.Ring)                  // the running totals at the last 251 edges
+        {
+            Vector256<double> turned = default;               // sum y cos, sum y sin
+            Vector128<double> plain = default;                // sum y
+            int slot = 0;
+            for (int edge = 0; edge <= SubBlocks + Half; edge++)
+            {
+                turned.Store(ring + 6*slot);
+                plain.Store(ring + 6*slot + 4);
+                int q = edge - Half;                          // its window covers the blocks q - Half ... q + Half - 1
+                if (q >= 0)
+                {
+                    Vector256<double> t = turned;
+                    Vector128<double> p = plain;
+                    if (q >= Half)
+                    {
+                        double* old = ring + 6*(slot + 1 == Ring ? 0 : slot + 1);
+                        t -= Vector256.Load(old);
+                        p -= Vector128.Load(old + 4);
+                    }
+                    double gain = 0.5/(FilterLen/2);
+                    if (q <= Half) gain *= _startGain[q];
+                    if (SubBlocks - q <= Half) gain *= _stopGain[SubBlocks - q];
+                    int turn = q%FilterBlocks;
+                    p = (p + t.GetLower()*_turnCos[turn] + t.GetUpper()*_turnSin[turn])*gain;
+                    re[q] = (float)p[0];
+                    im[q] = (float)p[1];
+                }
+                if (edge < SubBlocks)
+                {
+                    float* b = sums + edge*Sums;
+                    double c = _turnCos[edge%FilterBlocks], s = _turnSin[edge%FilterBlocks];
+                    plain += Vector128.Create((double)b[0], b[1]);
+                    turned += Vector256.Create((double)b[2], b[3], b[4], b[5])*c + Vector256.Create(-(double)b[4], -(double)b[5], b[2], b[3])*s;
+                }
+                if (++slot == Ring) slot = 0;
+            }
+        }
+    }
+
+    /// <summary>Writes symbol s of the audio, without the signal, to output[s*1920 ...]. Only for samples that are in
+    /// the recording.</summary>
+    private void RemoveSymbol(float* audio, int start, int s, Estimate estimate, float* output)
+    {
+        int first = s*SymbolSamples, from = Math.Max(first, -start), to = Math.Min(first + SymbolSamples, SlotSamples - start);
+        float* x = audio + start, re = _re.At, im = _im.At, line = _line.At;
+        for (int b = first/SubBlock; b < (first + SymbolSamples)/SubBlock; b++)
+        {
+            int i = b*SubBlock;
+            float r0 = estimate.Re.At[b], q0 = estimate.Im.At[b], dr = estimate.Re.At[b + 1] - r0, dq = estimate.Im.At[b + 1] - q0;
+            if (i >= from && i + SubBlock <= to)
+            {
+                for (int t = 0; t < SubBlock; t += Lanes)
+                {
+                    Vector256<float> f = Simd.Load(line + t), r = Simd.All(r0) + Simd.All(dr)*f, q = Simd.All(q0) + Simd.All(dq)*f;
+                    (Simd.Load(x + i + t) - Simd.All(2)*(r*Simd.Load(re + i + t) - q*Simd.Load(im + i + t))).Store(output + i + t);
+                }
+                continue;
+            }
+            for (int k = Math.Max(i, from); k < Math.Min(i + SubBlock, to); k++)
+            {
+                float f = line[k - i];
+                output[k] = x[k] - 2*((r0 + dr*f)*re[k] - (q0 + dq*f)*im[k]);
+            }
+        }
+    }
+
+    // ---- the start time --------------------------------------------------------------------
+
+    /// <summary>Power that is left in the band of the signal if it is removed at a start time.
+    ///
+    /// With fix, that is the power of the whole signal, as in WSJT-X. By default it is what the original express8
+    /// measured: an FFT over the first 7.5 s only, read at twice the frequency of the signal, and raw samples past the
+    /// end of the FFT.</summary>
+    private float PowerLeft(float* audio, int start, float freq, bool fix, Estimate estimate)
+    {
+        int half = fix ? TrialFftFix : TrialFft;
+        float* rest = (estimate.Rest ??= new(RestLength)).At, z = (estimate.Z ??= new(2*TrialFftFix)).At;
+        for (int s = 0; s < Symbols; s++) SumSymbol(audio + start, s, estimate);
+        Amplitude(estimate);
+        estimate.Rest.Span.Clear();
+        for (int s = 0; s < Symbols; s++) RemoveSymbol(audio, start, s, estimate, rest);
+        new Span<float>(rest, 2*half).CopyTo(new(z, 2*half));
+        Fft.Forward(Fft.Trial(fix), z);
+        const float Df = (float)SampleRate/SlotSamples;
+        int low = (int)((freq - BandBelow*Baud)/Df), high = (int)((freq + BandAbove*Baud)/Df);
+        double sum = 0;
+        for (int i = low; i <= high; i++)
+        {
+            double re, im;
+            if (i > half) (re, im) = (rest[2*i], rest[2*i + 1]);
+            else
+            {
+                float* a = z + 2*(i%half), b = z + 2*((half - i)%half);
+                var (sin, cos) = Math.SinCos(Math.PI*i/half);
+                double dr = a[1] + b[1], di = b[0] - a[0];
+                re = 0.5*(a[0] + b[0] + cos*dr + sin*di);
+                im = 0.5*(a[1] - b[1] + cos*di - sin*dr);
+            }
+            sum += re*re + im*im;
+        }
+        return (float)sum;
+    }
+}

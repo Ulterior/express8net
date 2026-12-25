@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.*" />
+    <PackageReference Include="xunit" Version="2.9.*" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.*" PrivateAssets="all" />
+    <ProjectReference Include="../../src/Express8Net/Express8Net.csproj" />
+    <ProjectReference Include="../../src/Decode/express8net-decode.csproj" />
+    <ProjectReference Include="../../src/Encode/express8net-encode.csproj" />
+    <Content Include="recordings/*;expected/*" CopyToOutputDirectory="PreserveNewest" />
+    <Using Include="Xunit" />
+  </ItemGroup>
+</Project>

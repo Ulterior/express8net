@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- NumSharp warns that its array functions do not work in a native program. Only its FFT is used, which does. -->
+    <NoWarn>$(NoWarn);NDW021</NoWarn>
+    <PackageId>express8net</PackageId>
+    <Description>FT8 decoder and encoder in C#, for amateur radio: decodes 15-second FT8 recordings, makes FT8 signals and draws spectrograms. No native libraries.</Description>
+    <PackageTags>ft8;wsjt-x;ham-radio;amateur-radio;decoder;encoder;dsp;ldpc</PackageTags>
+    <PackageLicenseExpression>GPL-3.0-only</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/Ulterior/express8net</PackageProjectUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- for its FFT -->
+    <PackageReference Include="NumSharp" Version="0.81.0" />
+    <InternalsVisibleTo Include="express8net-decode" />
+    <InternalsVisibleTo Include="express8net-encode" />
+    <InternalsVisibleTo Include="Express8Net.Tests" />
+    <None Include="../../README.md;../../NOTICE;../../LICENSE" Pack="true" PackagePath="/" />
+    <Using Include="Express8Net.Constants" Static="true" />
+  </ItemGroup>
+</Project>

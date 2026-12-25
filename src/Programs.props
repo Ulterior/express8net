@@ -1,0 +1,20 @@
+<Project>
+  <!-- What both programs share. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Express8Net.Programs</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <TieredPGO>false</TieredPGO>
+    <DebugType>none</DebugType>
+    <StripSymbols>true</StripSymbols>
+    <AllowedReferenceRelatedFileExtensions>.none</AllowedReferenceRelatedFileExtensions>
+  </PropertyGroup>
+  <!-- A native program is made for processors with AVX2. -->
+  <PropertyGroup Condition="'$(PublishAot)' == 'true' and $(RuntimeIdentifier.EndsWith('-x64'))">
+    <IlcInstructionSet>x86-64-v3</IlcInstructionSet>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(MSBuildThisFileDirectory)Express8Net/Express8Net.csproj" />
+    <Using Include="Express8Net.Constants" Static="true" />
+  </ItemGroup>
+</Project>
