@@ -558,6 +558,11 @@ internal static class MessageText
             if (type == ApMycall) Add(type, $"{start} {WordRrr}", i => i < ApCallBits || InType(i));
             else if (hisCall == "" || BaseCall(hisCall) is null) continue;
             else if (type == ApBothCalls) Add(type, $"{start} {WordRrr}", i => i < 2*ApCallBits || InType(i));
+            else if (type == ApRr73Report)
+            {
+                Add(ApRr73, $"{start} {WordRrr}", i => i < MsgBits);
+                list[^1].Bits[I3Bit - 1] = 1;                 // the number after that of RRR
+            }
             else Add(type, $"{start} {type switch { ApRrr => WordRrr, Ap73 => Word73, _ => WordRr73 }}", i => i < MsgBits);
         }
         return list;

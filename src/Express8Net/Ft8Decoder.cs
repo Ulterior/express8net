@@ -40,7 +40,10 @@ public sealed record DecodeOptions
     public int HighFrequency { get; init; } = BandHigh;
     /// <summary>Signals within 10 Hz of this frequency are tried first.</summary>
     public int QsoFrequency { get; init; } = QsoFreq;
-    /// <summary>Repeat the last stages with a corrected time refinement, which only adds messages. Not at depth Fast.</summary>
+    /// <summary>Decode weaker signals. This takes longer, and needs depth Normal or Deep.</summary>
+    public bool ExtraDeep { get; init; }
+    /// <summary>Repeat the last stages with a corrected time refinement, which only adds messages. Not at depth Fast. Part of
+    /// <see cref="ExtraDeep"/> at depth Deep.</summary>
     public bool RefineFix { get; init; }
     /// <summary>Use what is known about the contact to decode weaker signals.</summary>
     public bool Apriori { get; init; }
@@ -75,7 +78,8 @@ public sealed record SyncCurve(float[] Match, int FirstBin, float Threshold);
 /// signals from fresh audio; decode what is left. Each decoding stage makes up to 3 passes of search, decode every
 /// candidate, subtract the signals found. With RefineFix the last two stages are repeated. The second round starts again
 /// from the decodes of the first stage, subtracts them with the corrected time refinement, and reports only messages
-/// that the first round did not. The first round is not affected by it, so nothing it decodes can be lost.
+/// that the first round did not. The first round is not affected by it, so nothing it decodes can be lost. With ExtraDeep
+/// the first round has the corrected refinement and the second round, at depth Deep, the other one.
 ///
 /// All candidates of a pass see the same audio, so they are decoded in parallel. Their results are then used in the order
 /// of the candidates, so the messages do not depend on the number of threads.
@@ -152,6 +156,7 @@ public sealed unsafe class Ft8Decoder
     private void SetOptions(DecodeOptions options)
     {
         if (!Enum.IsDefined(options.Depth)) throw new ArgumentOutOfRangeException(nameof(options), $"unknown depth {options.Depth}");
+        if (options.ExtraDeep && options.Depth == DecodeDepth.Fast) throw new ArgumentOutOfRangeException(nameof(options), "ExtraDeep needs depth Normal or Deep");
         if (!Enum.IsDefined(options.QsoState)) throw new ArgumentOutOfRangeException(nameof(options), $"unknown state of the contact {options.QsoState}");
         (_low, _high) = (options.LowFrequency, options.HighFrequency);
         if (_low > _high) throw new ArgumentOutOfRangeException(nameof(options), $"the band from {_low} to {_high} Hz is empty");
@@ -176,12 +181,12 @@ public sealed unsafe class Ft8Decoder
         if (_options.Depth == DecodeDepth.Fast) Passes(PassesFast, SyncminNormal, _apriori, 0);
         else
         {
-            Passes(PassesFull, SyncminEarly, null, 0);
+            Passes(PassesFull, _options.ExtraDeep ? SyncminTrack : SyncminEarly, null, 0);
             int early = _signals.Count;
             LastStages(early, false);
             // The second round would do nothing new if no signal of the first stage is refined.
-            bool refined = _options.Depth == DecodeDepth.Deep || _signals.Take(early).Any(s => !IsEarly(s));
-            if (_options.RefineFix && refined) LastStages(early, true);
+            bool deep = _options.Depth == DecodeDepth.Deep, refined = _options.ExtraDeep || deep || _signals.Take(early).Any(s => !IsEarly(s));
+            if ((_options.RefineFix || _options.ExtraDeep && deep) && refined) LastStages(early, true);
         }
         GC.KeepAlive(this);                                   // it owns the memory behind the pointers
         return [.. _messages];
@@ -192,20 +197,20 @@ public sealed unsafe class Ft8Decoder
 
     /// <summary>The middle and the full stage.</summary>
     /// <param name="early">How many signals the first stage found.</param>
-    /// <param name="fix">Is this the second round?</param>
-    private void LastStages(int early, bool fix)
+    /// <param name="secondRound">Is this the second round?</param>
+    private void LastStages(int early, bool secondRound)
     {
-        bool deep = _options.Depth == DecodeDepth.Deep;
-        if (deep || !fix)                                     // else this stage refines nothing, so it is the same in both rounds
+        bool extraDeep = _options.ExtraDeep, deep = _options.Depth == DecodeDepth.Deep, refine = extraDeep || deep, fix = extraDeep != secondRound;
+        if (refine || !secondRound)                           // else this stage refines nothing, so it is the same in both rounds
         {
             _received.Span.CopyTo(_middle.Span);
-            for (int i = 0; i < early; i++) if (IsEarly(_signals[i])) _subtractor.Remove(_middle.At + LeadIn, _signals[i], deep, fix);
+            for (int i = 0; i < early; i++) if (IsEarly(_signals[i])) _subtractor.Remove(_middle.At + LeadIn, _signals[i], refine, fix);
         }
         // continue from there, with the end as received
         _received.Span.CopyTo(_audio.Span);
         _middle.Span[..(LeadIn + MiddleSamples)].CopyTo(_audio.Span);
         for (int i = 0; i < early; i++) if (!IsEarly(_signals[i])) _subtractor.Remove(_audio.At + LeadIn, _signals[i], true, fix);
-        Passes(PassesFull, deep ? SyncminDeep : SyncminNormal, _apriori, early, fix);
+        Passes(PassesFull, extraDeep ? SyncminTrack : deep ? SyncminDeep : SyncminNormal, _apriori, early, secondRound);
     }
 
     /// <summary>Decodes and subtracts the signals in the audio.</summary>
@@ -228,8 +233,8 @@ public sealed unsafe class Ft8Decoder
             if (_search.Run(audio, _band, _low, _high, threshold, _options.QsoFrequency) is not { } candidates) return;
             if (Sync is null) { var (match, low) = _search.Curve; Sync = new(match, low, threshold); }
 
-            candidates.RemoveAll(candidate => _band.WouldFail(candidate, depth));
-            var context = new PassContext(_band, depth, Callsigns, apriori, _options.QsoFrequency);
+            candidates.RemoveAll(candidate => _band.WouldFail(candidate, depth, apriori is not null));
+            var context = new PassContext(_band, depth, _options.ExtraDeep, Callsigns, apriori, _options.QsoFrequency);
             var results = new (Signal? Signal, Failure Failure)[candidates.Count];
             _workers.Run(candidates.Count, i =>
             {

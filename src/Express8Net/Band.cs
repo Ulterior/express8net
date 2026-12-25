@@ -84,8 +84,9 @@ internal sealed unsafe class Band
 
     private static int BinOf(float freq) => Math.Clamp((int)(freq/SpecDf + 0.5f), 0, SpecBins);
 
-    /// <summary>Has the candidate failed before, and has its band not changed since?</summary>
-    public bool WouldFail(in Candidate candidate, int depth)
+    /// <summary>Has the candidate failed before, and has its band not changed since? apriori: known bits will be tried, which
+    /// may succeed where nothing else did.</summary>
+    public bool WouldFail(in Candidate candidate, int depth, bool apriori)
     {
         // the demodulator reads 1.5 tones below to 8.5 above, after moving the frequency by up to 2.5 Hz
         int from = Math.Max((int)(candidate.Freq - FreqSearch - BandBelow*Baud) - 1, 0);
@@ -93,7 +94,7 @@ internal sealed unsafe class Band
         for (int i = _last[BinOf(candidate.Freq)]; i >= 0; i = _attempts[i].Next)
         {
             Attempt a = _attempts[i];
-            if (a.Freq != candidate.Freq || a.Time != candidate.Time || !(a.Failure == Failure.Sync || a.Depth == depth)) continue;
+            if (a.Freq != candidate.Freq || a.Time != candidate.Time || !(a.Failure == Failure.Sync || !apriori && a.Depth == depth)) continue;
             double moved = 0;                                 // amplitudes add up at worst
             for (int p = a.Pass + 1; p < _passes; p++) moved += Math.Sqrt(_change[p][to] - _change[p][from]);
             if (moved*moved <= ReuseChange*(_energy[to] - _energy[from])) return true;

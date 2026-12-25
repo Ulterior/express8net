@@ -5,16 +5,17 @@ using System.Globalization;
 using System.Text;
 using Express8Net;
 
-const string Usage = "usage: express8net-decode <wav> [depth] [hashtable_file] [--png[=FILE]] [--refine-fix] [--threads N]";
+const string Usage = "usage: express8net-decode <wav> [depth] [hashtable_file] [--png[=FILE]] [--extra-deep] [--threads N]";
 var clock = Stopwatch.StartNew();
 
 string? picture = null, threadsText = null;
-bool refineFix = false;
+bool extraDeep = false, refineFix = false;
 var words = new List<string>();
 for (int i = 0; i < args.Length; i++)
 {
     string arg = args[i];
-    if (arg == OptRefineFix) refineFix = true;
+    if (arg == OptExtraDeep) extraDeep = true;
+    else if (arg == OptRefineFix) refineFix = true;
     else if (arg == OptPng) picture = "";
     else if (arg.StartsWith(OptPngFile, StringComparison.Ordinal)) picture = arg[OptPngFile.Length..];
     else if (arg == OptThreads) threadsText = ++i < args.Length ? args[i] : "";
@@ -24,9 +25,10 @@ for (int i = 0; i < args.Length; i++)
 }
 picture = Environment.GetEnvironmentVariable(EnvSpectrogram) ?? picture;
 if (words.Count == 0) return Fail(ExitUsage, Usage);
-string file = words[0], depthText = words.ElementAtOrDefault(1) ?? $"{DepthFast}";
+string file = words[0], depthText = words.ElementAtOrDefault(1) ?? $"{(extraDeep ? DepthNormal : DepthFast)}";
 string? callFile = words.ElementAtOrDefault(2);
 if (depthText is not ("1" or "2" or "3")) return Fail(ExitUsage, $"depth must be 1, 2 or 3, not {depthText}\n{Usage}");
+if (extraDeep && depthText == $"{DepthFast}") return Fail(ExitUsage, $"{OptExtraDeep} needs depth 2 or 3\n{Usage}");
 int? threads = Threads(threadsText ?? Environment.GetEnvironmentVariable(EnvThreads));
 if (threadsText is not null && threads is null) return Fail(ExitUsage, $"{OptThreads} needs a whole number from 1 on\n{Usage}");
 
@@ -42,7 +44,7 @@ catch (Exception error) when (error is IOException or UnauthorizedAccessExceptio
 
 var decoder = new Ft8Decoder(threads);
 if (File.Exists(callFile)) decoder.Callsigns.Load(File.ReadAllText(callFile, Encoding.Latin1));
-Ft8Message[] messages = [.. decoder.Decode(samples, new() { Depth = (DecodeDepth)(depthText[0] - '0'), RefineFix = refineFix }).Take(MaxResults)];
+Ft8Message[] messages = [.. decoder.Decode(samples, new() { Depth = (DecodeDepth)(depthText[0] - '0'), ExtraDeep = extraDeep, RefineFix = refineFix }).Take(MaxResults)];
 
 var output = new StringBuilder(CsvHeader);
 for (int i = 0; i < messages.Length; i++)

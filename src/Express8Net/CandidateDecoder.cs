@@ -11,7 +11,7 @@ internal sealed record Signal(byte[] Bits, byte[] Tones, float Freq, float Time,
 internal sealed record Apriori(int Type, byte[] Bits, byte[] Known);
 
 /// <summary>What all candidates of a pass share.</summary>
-internal sealed record PassContext(Band Band, int Depth, Callsigns Calls, IReadOnlyList<Apriori>? Apriori, int QsoFreq);
+internal sealed record PassContext(Band Band, int Depth, bool ExtraDeep, Callsigns Calls, IReadOnlyList<Apriori>? Apriori, int QsoFreq);
 
 /// <summary>Demodulates and decodes one candidate. Several threads do that at once: they only read what they share.</summary>
 internal sealed unsafe class CandidateDecoder
@@ -27,6 +27,13 @@ internal sealed unsafe class CandidateDecoder
     private readonly Memory<float> _ampR = new(PowerSize), _ampI = new(PowerSize);   // amplitudes, in the order of the bits they stand for
     private readonly Memory<float> _soft = new((LlrSets + 1)*BitPad);        // soft bits; the last set is for a-priori decoding
     private readonly Memory<byte> _known = new(LdpcN), _word = new(LdpcN);
+
+    // The order of the sets of soft bits. Number 0 is from 1 symbol, which is enough for strong signals. After that of the
+    // channel tracker the rest finds few more, so depth 2 leaves it out.
+    private static readonly int[] _setsNormal = [0, 1, 2, 3], _setsExtra = [0, TrackLlr], _setsExtraDeep = [0, TrackLlr, 1, 2, 3];
+
+    private Tracker? _tracker;                                // made when it is first needed
+    private readonly Memory<float> _tracked = new(BitPad), _learnt = new(BitPad), _prior = new(BitPad);
 
     /// <summary>Returns the signal, or null.</summary>
     /// <param name="candidate">Where it is.</param>
@@ -59,18 +66,35 @@ internal sealed unsafe class CandidateDecoder
         failure = Failure.Sync;
         if (good <= SyncReject) return null;
         SoftBits(start);
-        failure = context.Apriori is null ? Failure.Decode : Failure.TryAgain;
-        for (int pass = 0; pass < LlrSets + (context.Apriori?.Count ?? 0); pass++)
+        bool extraDeep = context.ExtraDeep, deep = context.Depth == DepthDeep;
+        int[] order = _setsNormal;
+        int tries = context.Depth == DepthFast ? OsdNone : deep ? OsdTriesDeep : OsdOnBits;
+        if (extraDeep)
         {
-            Apriori? extra = pass < LlrSets ? null : context.Apriori![pass - LlrSets];
+            order = deep ? _setsExtraDeep : _setsExtra;
+            tries = deep ? OsdMaxTries : TrackOsdTries;
+            if (!TrackSignal())
+            {
+                if (MathF.Abs(freq - context.QsoFreq) > QsoNear) return null;
+                order = [];                                   // near the contact, known bits may still help
+            }
+        }
+        failure = context.Apriori is null ? Failure.Decode : Failure.TryAgain;
+        for (int pass = 0; pass < order.Length + (context.Apriori?.Count ?? 0); pass++)
+        {
+            Apriori? extra = pass < order.Length ? null : context.Apriori![pass - order.Length];
             if (extra?.Type >= ApBothCalls && MathF.Abs(freq - context.QsoFreq) > ApWidth) continue;
-            float* soft = _soft.At + (extra is null ? pass : LlrSets)*BitPad;
+            float* soft = _soft.At + (extra is null ? order[pass] : LlrSets)*BitPad;
             if (extra is null) _known.Span.Clear();
-            else InsertKnown(extra, soft);
-            if (!LdpcDecoder.Decode(soft, _known.At, context.Depth, _word.At, out int errors, out float distance)) continue;
+            else InsertKnown(extra, extraDeep ? TrackKnownBits(extra) : _soft.At, soft);
+            int errors;
+            float distance;
+            if (extra is null && order[pass] == TrackLlr ? !DecodeTracked(tries, out errors, out distance)
+                : !LdpcDecoder.Decode(soft, _known.At, tries, _word.At, out errors, out distance)) continue;
             byte[] bits = _word.Span[..MsgBits].ToArray();
             if (MessageText.Unpack(bits, context.Calls, learn: false) is null) continue;
             byte[] tones = LdpcCode.Tones(bits);
+            if (extraDeep && errors > TrackCheckErrors && !IsBelievable(tones, extra?.Known)) continue;
             float snr = SnrOf(tones, noise);
             failure = Failure.TryAgain;
             if (good <= SyncWeak && snr < SnrMin) return null;               // too weak to be believed
@@ -304,10 +328,57 @@ internal sealed unsafe class CandidateDecoder
         for (int s = 0; s < LlrSets; s++) Normalize(_soft.At + s*BitPad);
     }
 
-    /// <summary>The soft bits with the known ones made certain.</summary>
-    private void InsertKnown(Apriori known, float* soft)
+    // ---- with the channel tracker ----------------------------------------------------------
+
+    /// <summary>Is there a signal at all? If so, _tracked gets the soft bits of the channel tracker.</summary>
+    private bool TrackSignal()
     {
-        float* received = _soft.At;
+        _tracker ??= new();
+        if (_tracker.QuickTest(_power.At) < TrackQuick) return false;
+        _tracker.Prepare(_power.At, _ampR.At, _ampI.At);
+        return _tracker.TrackFirst() >= TrackOne && _tracker.Track(null, null, _tracked.At) >= TrackAll;
+    }
+
+    /// <summary>Error correction of the soft bits of the tracker. If it fails, what it has learnt about the bits helps the
+    /// tracker to tell the tones apart, and it tries again.</summary>
+    private bool DecodeTracked(int tries, out int errors, out float distance)
+    {
+        float* soft = _tracked.At, learnt = _learnt.At, prior = _prior.At;
+        bool found = LdpcDecoder.Decode(soft, _known.At, tries, _word.At, out errors, out distance, learnt);
+        for (int round = 1; round <= TrackRounds && !found; round++)
+        {
+            for (int i = 0; i < LdpcN; i++) prior[i] = Math.Clamp(TrackFeedback*(learnt[i] - soft[i]), -TrackFeedbackMax, TrackFeedbackMax);
+            _tracker!.Track(null, prior, soft);
+            found = LdpcDecoder.Decode(soft, _known.At, round == TrackRounds ? tries : OsdNone, _word.At, out errors, out distance, learnt);
+        }
+        return found;
+    }
+
+    /// <summary>The soft bits of the tracker with some bits known. Known bits mean known tones, which help it like the sync
+    /// symbols do.</summary>
+    private float* TrackKnownBits(Apriori apriori)
+    {
+        for (int i = 0; i < LdpcN; i++) _prior.At[i] = apriori.Known[i] == 0 ? 0 : apriori.Bits[i] != 0 ? TrackKnown : -TrackKnown;
+        _tracker!.Prepare(_power.At, _ampR.At, _ampI.At);
+        _tracker.Track(null, _prior.At, _tracked.At);
+        return _tracked.At;
+    }
+
+    /// <summary>Is this message a much better explanation of the recording than a random one? The error correction finds some
+    /// codeword near any soft bits if it searches long enough. Among 2^77 messages one is by chance better than the
+    /// average by a factor of 2^77, so a real one has to be better than that; by less if some bits were known.</summary>
+    private bool IsBelievable(byte[] tones, byte[]? known)
+    {
+        int unknown = MsgBits - (known?.AsSpan(0, MsgBits).Count((byte)1) ?? 0);
+        _tracker!.Prepare(_power.At, _ampR.At, _ampI.At, tones);
+        float message = _tracker.Track(tones, null, null), any = _tracker.Track(null, null, null);
+        _tracker.Prepare(_power.At, _ampR.At, _ampI.At);      // as it was
+        return message - any - (float)Ln2*unknown >= -TrackCheckSlack - TrackCheckShare*any;
+    }
+
+    /// <summary>The soft bits with the known ones made certain.</summary>
+    private void InsertKnown(Apriori known, float* received, float* soft)
+    {
         float most = 0;
         for (int i = 0; i < LdpcN; i++) most = Simd.Larger(MathF.Abs(received[i]), most);
         most *= ApLlrGain;

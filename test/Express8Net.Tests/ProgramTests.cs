@@ -104,7 +104,7 @@ public sealed class ProgramTests : IDisposable
         File.WriteAllText(At("long.txt"), "CQ G0ABC IO91\n" + new string('X', 38));
         const string Cq = "CQ G0ABC IO91";
         (string Program, string[] Args, int Code)[] cases = [
-            ("decode", [], 2), ("decode", ["--nonsense", "x.wav"], 2), ("decode", [At("text.wav"), "4"], 2), ("decode", [At("text.wav")], 1),
+            ("decode", [], 2), ("decode", ["--nonsense", "x.wav"], 2), ("decode", [At("text.wav"), "4"], 2), ("decode", [At("text.wav"), "1", "--extra-deep"], 2), ("decode", [At("text.wav")], 1),
             ("decode", [At("missing.wav")], 1),
             ("decode", [At("text.wav"), "--threads", "0"], 2), ("decode", [At("text.wav"), "--threads=x"], 2), ("decode", [At("text.wav"), "--threads"], 2),
             ("encode", [], 2), ("encode", ["nonsense"], 2), ("encode", ["--help"], 0),

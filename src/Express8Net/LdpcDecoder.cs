@@ -11,23 +11,24 @@ internal static unsafe class LdpcDecoder
     /// <summary>Returns whether a codeword was found.</summary>
     /// <param name="soft">Soft bits, BitPad numbers, positive for 1.</param>
     /// <param name="known">1 for each bit that is certain, else 0.</param>
-    /// <param name="depth">See DecodeOptions.</param>
+    /// <param name="tries">What the ordered-statistics decoding tries: OsdNone, OsdOnBits, or this many sums of belief
+    /// propagation.</param>
     /// <param name="word">Gets the codeword, one byte per bit.</param>
     /// <param name="errors">Number of bits corrected.</param>
     /// <param name="distance">Their weight.</param>
-    public static bool Decode(float* soft, byte* known, int depth, byte* word, out int errors, out float distance)
+    /// <param name="learnt">Gets the soft bits of round BpLearnt, or null.</param>
+    public static bool Decode(float* soft, byte* known, int tries, byte* word, out int errors, out float distance, float* learnt = null)
     {
-        int tries = depth == DepthDeep ? OsdTriesDeep : 0;
-        float* sums = stackalloc float[OsdTriesDeep*BitPad];
+        float* sums = stackalloc float[OsdMaxTries*BitPad];
         errors = 0;
         distance = 0;
-        if (BeliefPropagation(soft, known, tries, sums, word))
+        if (BeliefPropagation(soft, known, tries, sums, word, learnt))
         {
             for (int i = 0; i < LdpcN; i++) if (word[i] != 0 ? soft[i] < 0 : soft[i] > 0) errors++;
         }
         else
         {
-            if (depth == DepthNormal) errors = OrderedStatistics(soft, known, word);
+            if (tries == OsdOnBits) errors = OrderedStatistics(soft, known, word);
             for (int t = 0; t < tries && errors <= 0; t++) errors = OrderedStatistics(sums + t*BitPad, known, word);
             if (errors <= 0) return false;
         }
@@ -80,8 +81,8 @@ internal static unsafe class LdpcDecoder
     }
 
     /// <summary>Returns whether a valid codeword was found. Of the first <paramref name="keep"/> rounds, the sums of
-    /// the soft bits so far go to <paramref name="kept"/>.</summary>
-    private static bool BeliefPropagation(float* input, byte* known, int keep, float* kept, byte* word)
+    /// the soft bits so far go to <paramref name="kept"/>, and those of round BpLearnt to <paramref name="learnt"/>.</summary>
+    private static bool BeliefPropagation(float* input, byte* known, int keep, float* kept, byte* word, float* learnt)
     {
         const int Edges = CheckBits*CheckPad;
         // soft bits as received, after this round, and summed over the rounds; messages between bits and checks
@@ -107,6 +108,7 @@ internal static unsafe class LdpcDecoder
             if (anyKnown) for (int i = 0; i < LdpcN; i++) if (known[i] != 0) z[i] = soft[i];
             for (int i = 0; i < BitPad; i += Lanes) (Simd.Load(sum + i) + Simd.Load(z + i)).Store(sum + i);
             if (round > 0 && round <= keep) new Span<float>(sum, BitPad).CopyTo(new(kept + (round - 1)*BitPad, BitPad));
+            if (round == BpLearnt && learnt != null) new Span<float>(z, BitPad).CopyTo(new(learnt, BitPad));
 
             int unsatisfied = 0;
             for (int m = 0; m < CheckPad; m += Lanes)
@@ -297,21 +299,22 @@ internal static unsafe class LdpcDecoder
         ulong* test = stackalloc ulong[LdpcK];
         for (int r = 0; r < LdpcK; r++) test[r] = Parity(g1[r], g2[r]) & Test | (IsFixed(r) ? ~Test : 0);
 
-        // One and two flipped bits. Known bits are never flipped: their test has 24 extra ones, so it fails.
+        // One and two flipped bits. If regular, the information bits differ in these only, so their weight is known. Known bits are never flipped: their test has 24 extra ones, so it fails.
         for (int a = LdpcK - 1; a >= 0; a--)
         {
             if (IsFixed(a)) continue;
             ulong a0 = e0 ^ g[a], a1 = e1 ^ g1[a], a2 = e2 ^ g2[a], pattern = Parity(a1, a2) & Test;
             if (BitOperations.PopCount(pattern) + 1 <= OsdMaxErrors)
             {
-                float d = Weight(0, a1 & ParityOf1, a2, w, w[a], least);
+                float d = regular ? Weight(0, a1 & ParityOf1, a2, w, w[a], least) : Weight(a0, a1, a2, w, 0, least);
                 if (d < least) { least = d; (best[0], best[1], best[2]) = (a0, a1, a2); }
             }
             for (int b = a - 1; b >= 0; b--)
             {
                 if (BitOperations.PopCount(pattern ^ test[b]) + 2 > OsdMaxErrors) continue;
                 ulong b0 = a0 ^ g[b], b1 = a1 ^ g1[b], b2 = a2 ^ g2[b];
-                float d = Weight(0, b1 & ParityOf1, b2, w, w[a] + (((b < CodeWordBits ? b0 : b1) >> (b & CodeWordMask) & 1) != 0 ? w[b] : 0), least);
+                bool isSet = ((b < CodeWordBits ? b0 : b1) >> (b & CodeWordMask) & 1) != 0;
+                float d = regular ? Weight(0, b1 & ParityOf1, b2, w, w[a] + (isSet ? w[b] : 0), least) : Weight(b0, b1, b2, w, 0, least);
                 if (d < least) { least = d; (best[0], best[1], best[2]) = (b0, b1, b2); }
             }
         }

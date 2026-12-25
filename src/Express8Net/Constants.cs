@@ -114,6 +114,7 @@ internal static class Constants
     public const float SyncminEarly = 2.0f;                   // threshold for candidates
     public const float SyncminNormal = 1.6f;
     public const float SyncminDeep = 1.3f;
+    public const float SyncminTrack = 1.3f;                   // with the channel tracker
     public const int SyncLagMax = 62;
     public const int SyncLags = 2*SyncLagMax + 1;
     public const int SyncLagNear = 10;
@@ -162,12 +163,57 @@ internal static class Constants
     public const int BpMinIter = 10;                          //   ... but not before this one
     public const int BpMinChecks = 15;                        //   ... nor with so few checks unsatisfied
 
+    public const int BpLearnt = 6;                            // the round that tells the channel tracker what it has
+                                                              // learnt. If it does not converge, later ones are
+                                                              // chaotic: rounding would change the messages
+
     // ordered-statistics decoding
-    public const int OsdTriesDeep = 2;                        // sets of soft bits tried at depth 3
+    public const int OsdNone = -1;                            // sets of soft bits tried: no decoding of this kind, ...
+    public const int OsdOnBits = 0;                           //   ... only the ones that were received, ...
+    public const int OsdTriesDeep = 2;                        //   ... at depth 3 this many from belief propagation ...
+    public const int OsdMaxTries = 3;                         //   ... and with the channel tracker, too
     public const int OsdPivotExtra = 20;                      // columns past LdpcK searched for a pivot
     public const int OsdTestBits = 40;                        // parity bits looked at first ...
     public const int OsdMaxErrors = 12;                       //   ... and the most errors allowed in them
     public const int OsdHashBits = 14;                        // parity bits hashed to find triples
+
+    // channel tracker, see Tracker. The gain of the channel is one of TrackLevels amplitudes and TrackPhases phases.
+    public const int TrackLlr = LlrSets;                      // number of its set of soft bits
+    public const int TrackPhases = 16;
+    public const int TrackLevels = 3;
+    public const double TrackOffset = 0.2;                    // one frequency offset: radians per symbol, 0.2 Hz
+    // Models of the channel: with fast fading, slow fading, a phase that says next to nothing, and no fading.
+    public const float TrackFastStep = 0.8f;                  // how much the phase wanders per symbol: standard deviation ...
+    public const float TrackSlowStep = 0.4f;
+    public const float TrackLooseStep = 3.0f;
+    public const float TrackSteadyStep = 0.2f;
+    public const float TrackFastStay = 0.5f;                  //   ... and the probability that the amplitude stays
+    public const float TrackSlowStay = 0.7f;
+    public const float TrackLooseStay = 0.5f;
+    public const int TrackSlowOffsets = 1;                    // frequency offsets each way
+    public const int TrackSteadyOffsets = 5;
+    public const double TrackTapMin = 1e-4;                   // less likely steps are left out
+    public const int TrackRounds = 2;                         // rounds with what the error correction has learnt ...
+    public const float TrackFeedback = 0.8f;                  //   ... and the share of it that is used
+    public const float TrackFeedbackMax = 8f;
+    public const float TrackKnown = 20f;                      // log-likelihood ratio of a bit that is known a priori
+    public const int TrackOsdTries = 2;
+    public const float TrackUnlikely = 5f;                    // models this much (e^5) less likely than the best are left out
+    public const float TrackSnrMin = 0.5f;                    // signal to noise in a tone is taken as at least this ...
+    public const float TrackSnrMax = 40f;                     //   ... and at most this
+    public const float TrackLogMin = -80f;                    // logarithm of the least likelihood of a symbol
+    public const float TrackPulse = 2.2f;                     // a symbol with this many times the usual noise was hit by a pulse
+    public const float TrackWeakTones = 6.4f;                 // mean noise of the tones but the strongest, in units of one tone
+    public const float TrackToneNoiseMin = 0.8f;              // least noise of one tone, relative to the mean
+    // what a candidate has to reach: log of its probability against noise alone
+    public const float TrackQuick = 15f;                      // in the quick test
+    public const float TrackOne = 12f;                        // with the first model
+    public const float TrackAll = 25f;                        // with all models
+    // A message with many errors has to explain the recording better than chance, less a margin, as no model of the channel
+    // is exact: this much, and this share of the evidence for a signal.
+    public const int TrackCheckErrors = 24;
+    public const float TrackCheckSlack = 10f;
+    public const float TrackCheckShare = 0.01f;
 
     // a-priori decoding: the types of known message
     public const int ApCq = 1;                                // CQ ??? ???
@@ -175,11 +221,14 @@ internal static class Constants
     public const int ApBothCalls = 3;                         // MyCall DxCall ???
     public const int ApRrr = 4;                               // MyCall DxCall RRR
     public const int Ap73 = 5;
-    public const int ApRr73 = 6;
+    public const int ApRr73 = 6;                              // sent as a locator, as most programs do
+    public const int ApRr73Report = 7;                        // sent as a report, as WSJT-X does from version 3.3 on;
+                                                              // counts as ApRr73
     /// <summary>The types tried in each state of a contact.</summary>
     public static readonly int[][] ApTypes = [
-        [ApCq, ApMycall], [ApMycall, ApBothCalls], [ApMycall, ApBothCalls], [ApBothCalls, ApRrr, Ap73, ApRr73],
-        [ApBothCalls, ApRrr, Ap73, ApRr73], [ApBothCalls, ApCq, ApMycall]];
+        [ApCq, ApMycall], [ApMycall, ApBothCalls], [ApMycall, ApBothCalls], 
+        [ApBothCalls, ApRrr, Ap73, ApRr73, ApRr73Report], [ApBothCalls, ApRrr, Ap73, ApRr73, ApRr73Report],
+        [ApBothCalls, ApCq, ApMycall]];
     public const int ApWidth = 75;                            // Hz around the QSO frequency
     public const float ApLlrGain = 1.01f;
     public const int ApCallBits = 29;                         // a callsign and its /R or /P
@@ -393,7 +442,8 @@ internal static class Constants
     // decoder
     public const string OptPng = "--png";
     public const string OptPngFile = "--png=";
-    public const string OptRefineFix = "--refine-fix";
+    public const string OptExtraDeep = "--extra-deep";
+    public const string OptRefineFix = "--refine-fix";        // for command lines made for earlier versions
     public const string OptThreads = "--threads";
     public const string OptThreadsValue = "--threads=";
     public const string ExtWav = ".wav";
@@ -578,6 +628,22 @@ internal static class Constants
     // ==== 10  mathematics ========================================================
 
     public const float HalfSqrt2 = 0.70710678f;               // cos 45
+    public const float Tiny = 1e-37f;                         // a probability that is as good as 0, but has a logarithm
+    public const double TinyProduct = 1e-200;                 // products of probabilities go into a logarithm below this
+
+    // e^x = 2^n e^f with f = x - n ln 2, where e^f = 1 + f + f^2/2 + ExpX3 f^3 + ExpX4 f^4
+    public const float ExpX3 = 1.66666667e-1f;
+    public const float ExpX4 = 4.31e-2f;                      // a little more than 1/24, for the terms left out
+    public const float OneOverLn2 = 1.44269504f;
+    public const float Ln2A = 0.693359375f;                   // ln 2 in two parts, so that n Ln2A is exact
+    public const float Ln2B = -2.12194440e-4f;
+    public const double Ln2 = 0.693147180559945309417;
+    public const double Sqrt2 = 1.41421356237309504880;
+    public const int FloatExpShift = 23;                      // the exponent in the bits of a float
+    public const int DoubleExpShift = 52;                     // the same for a double, its offset, the bits of the
+    public const int DoubleExpBias = 1023;                    // fraction and those of 1.0
+    public const long DoubleFraction = 0x000FFFFFFFFFFFFF;
+    public const long DoubleOne = 0x3FF0000000000000;
     public const float DbPerBel = 10;                         // dB = 10 log10(ratio) ...
     public const float BelPerDb = 0.1f;                       // ... and ratio = 10^(dB/10)
     public const float Percent = 0.01f;

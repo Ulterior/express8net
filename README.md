@@ -3,6 +3,10 @@
 express8net decodes 15-second FT8 recordings, makes FT8 signals and draws spectrograms, for .NET 10.
 It is all C#, with no native libraries, and runs on Windows and Linux.
 
+**New in 1.1: [`--extra-deep`](#--extra-deep)** (`ExtraDeep` in the library) decodes signals that are about 1 dB
+weaker, and many more next to strong ones. In the 54 test recordings it finds 444 messages instead of 403.
+[Known callsigns](#known-callsigns-apriori) now help with many more signals, too.
+
 ![Spectrogram of a recording with 22 decoded messages](https://raw.githubusercontent.com/Ulterior/express8net/main/docs/spectrogram.png)
 
 **Decoding speed comparison** on 2 cores of an Intel Xeon server (virtual machine, 8 GB of memory, Linux x64):
@@ -52,6 +56,12 @@ test/Express8Net.Tests/recordings/240822_182015.wav, 2, F5OYA/P RX3VF R-09, 22.4
 ...
 ```
 
+The `2` is the [depth](#depth). To find the most, add [`--extra-deep`](#--extra-deep):
+
+```sh
+dotnet run -c Release --project src/Decode -- test/Express8Net.Tests/recordings/240822_182015.wav 2 --extra-deep
+```
+
 ## Library
 
 In your own project:
@@ -88,7 +98,7 @@ as `short`, or as `float` from -1 to 1. A shorter recording is filled up with si
 | `Depth` | `Normal` | `Fast`, `Normal` or `Deep`: how hard to search, see [Depth](#depth) |
 | `LowFrequency`, `HighFrequency` | 200, 4000 | Band to search in Hz, for the lowest tone of a signal, from 100 to 4910 |
 | `QsoFrequency` | 1500 | Signals within 10 Hz of this frequency are tried first |
-| `RefineFix` | `false` | Find a few more signals on busy bands, see [below](#--refine-fix) |
+| `ExtraDeep` | `false` | Decode weaker signals; takes longer and needs depth `Normal` or `Deep`, see [below](#--extra-deep) |
 | `Apriori` | `false` | Use what is known about your contact, see below |
 | `MyCall`, `HisCall` | | Callsigns, for `Apriori` |
 | `QsoState` | `Calling` | How far the contact has got, for `Apriori` |
@@ -111,7 +121,8 @@ One decoder can only decode one recording at a time. To decode several at once, 
 ### Known callsigns (`Apriori`)
 
 When you wait for an answer, most of the next message is known already. With `Apriori` the decoder uses that to
-find weaker signals near `QsoFrequency`:
+find weaker signals near `QsoFrequency`. In a test with 240 signals at -22.5 dB it decoded 138 instead of 5, and
+together with `ExtraDeep` 215 instead of 94.
 
 ```csharp
 decoder.Decode(samples, new() { Apriori = true, MyCall = "LY1H", HisCall = "K1ABC", QsoFrequency = 1210, QsoState = QsoState.RogerReport });
@@ -154,17 +165,17 @@ When you decode several recordings at once, one thread for each decoder is usual
 ## Decoder program
 
 ```
-express8net-decode <wav> [depth] [hashtable_file] [--png[=FILE]] [--refine-fix] [--threads N]
+express8net-decode <wav> [depth] [hashtable_file] [--png[=FILE]] [--extra-deep] [--threads N]
 ```
 
 | Argument | Default | Meaning |
 |---|---|---|
 | `<wav>` | required | Recording to decode: mono, 16-bit, 12000 samples per second |
-| `depth` | 1 | 1, 2 or 3: how hard to search |
+| `depth` | 1, or 2 with `--extra-deep` | 1, 2 or 3: how hard to search, see [Depth](#depth) |
 | `hashtable_file` | none | Remembers callsigns between runs, see [Hashed callsigns](#hashed-callsigns) |
 | `--png` | off | Draw a [spectrogram](#spectrogram) next to the WAV, with the extension `.png` |
 | `--png=FILE` | off | Draw it to `FILE` |
-| `--refine-fix` | off | Find a few more signals on busy bands |
+| `--extra-deep` | off | Decode weaker signals; takes longer, see [below](#--extra-deep) |
 | `--threads N` | 4 | Number of [threads](#threads) |
 
 The `--` options can stand anywhere. The others go by position, so to give a callsign file you must also give
@@ -176,18 +187,47 @@ One line per message goes to standard output, after a header line. The columns a
 
 ### Depth
 
-| Depth | How it works | Decodes in the 54 test recordings |
-|---|---|---|
-| 1, `Fast` | One stage, basic error correction | 343 |
-| 2, `Normal` | Three stages, stronger error correction | 403 |
-| 3, `Deep` | As 2, but also tries weaker candidates and harder error correction | 415 |
+| Depth | How it works | Decodes in the 54 test recordings | 1 thread | 4 threads |
+|---|---|---|---|---|
+| 1, `Fast` | One stage, basic error correction | 343 | 46 ms | 26 ms |
+| 2, `Normal` | Three stages, stronger error correction | 403 | 90 ms | 53 ms |
+| 3, `Deep` | As 2, but also tries weaker candidates and harder error correction | 415 | 155 ms | 89 ms |
+| 2 `--extra-deep` | As 2, and follows the phase of the signals, see [below](#--extra-deep) | 444 | 200 ms | 112 ms |
+| 3 `--extra-deep` | As 3, follows the phase too, and searches one more round | 448 | 336 ms | 187 ms |
 
-### `--refine-fix`
+The times are averages per recording for a decoder that stays in memory, measured like those at the top.
 
-The original decoder has a small error in how it refines the start time of a signal. With this option the decoder
-first does its normal work and then repeats the later stages with the error corrected. New messages are added at
-the end of the list, and the normal results stay the same. It works at depth 2 and 3 and adds 1 message at depth 2
-and 5 at depth 3 in the 54 test recordings.
+### `--extra-deep`
+
+Decodes signals that are about 1 dB weaker, and many more next to strong ones, but takes a bit more than twice as long.
+The normal soft decisions compare tones within groups of up to 3 symbols. With this option the decoder follows the phase
+and strength of a signal through all 79 symbols. It also refines the timing of the signals that it subtracts, and at
+depth 3 it repeats the later stages once more, in another way, to find what is left.
+
+Synthetic signals at depth 2, each decoded with and without the option:
+
+| | Without | `--extra-deep` | Gain |
+|---|---|---|---|
+| Plain noise | 46.5% | 66.6% | +1.2 dB |
+| Slow fading | 73.3% | 81.0% | +1.1 dB |
+| Fast fading | 72.7% | 78.6% | +0.8 dB |
+| Drift up to ±2 Hz | 58.9% | 69.3% | +0.8 dB |
+| Noise pulses | 69.8% | 79.1% | +1.3 dB |
+| Next to a strong signal | 65.2% | 79.2% | – |
+| Busy band | 69.1% | 75.3% | – |
+
+- In the 54 test recordings it finds 41 more messages at depth 2 and 33 more at depth 3, and loses none.
+- It works at depth 2 and 3. If you give no depth, the program uses depth 2.
+- It can lose a signal that the normal decoder finds, but that is rare: of 37,244 synthetic signals it gained 4,085 and
+  lost 36.
+- False decodes in 2,550 synthetic recordings: 9 at depth 2 instead of 3, and 13 at depth 3 instead of 9. In 6,000
+  recordings of noise alone there were none.
+- `--refine-fix` of version 1.0 (`RefineFix` in the library) still works by itself. It is the last part of
+  `--extra-deep` at depth 3.
+
+The synthetic signals were measured with the C version, which gives the same results in all 54 test recordings. Its
+[OPTIMIZATIONS.md](https://github.com/Ulterior/express8c/blob/main/OPTIMIZATIONS.md#extra-deep-decoding) has the method
+and all measurements.
 
 ### Hashed callsigns
 
@@ -285,7 +325,7 @@ runs. Native programs do not have this delay. Most of the time goes into Fourier
 dotnet test -c Release
 ```
 
-The 54 recordings are decoded at each depth, with and without `--refine-fix`, and compared with the output of express8c.
+The 54 recordings are decoded at each depth, with and without `--extra-deep` and `--refine-fix`, and compared with the output of express8c.
 Other tests cover every form of message, the programs and their exit codes. Tested on Linux x64, also with the AVX2, AVX
 and all other vector instructions switched off, and with the Windows build under Wine.
 
