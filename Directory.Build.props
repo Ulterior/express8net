@@ -7,7 +7,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <!-- The .NET SDK cannot read Git repositories in the SHA-256 format, like this one, and would stop the build. -->
     <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
-    <Version>1.1.1</Version>
+    <Version>1.1.2</Version>
     <Authors>Leo, LY1H</Authors>
     <Copyright>Copyright (C) 2026 Leo, LY1H</Copyright>
     <RepositoryType>git</RepositoryType>

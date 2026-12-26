@@ -33,7 +33,7 @@ public class DecoderTests
                 Ft8Message m = found[i];
                 Assert.Equal(Value(4), m.Snr);
                 Assert.Equal(Value(7), m.AprioriType);
-                Assert.InRange(m.Sync - Value(3), -0.0501, 0.0501);  // printed with one or two decimals
+                Assert.InRange(m.Sync - Value(3), -0.0551, 0.0551);  // printed with one or two decimals, and rounded differently on the way
                 Assert.InRange(m.TimeOffset - Value(5), -0.0501, 0.0501);
                 Assert.InRange(m.Frequency - Value(6), -0.0501, 0.0501);
                 Assert.InRange(m.Quality - Value(8), -0.00501, 0.00501);

@@ -120,8 +120,7 @@ internal static class Constants
     public const int SyncLagNear = 10;
     public const int SyncLagStart = 12;                       // lag 0 is a start 0.5 s into the slot
     public const float SyncPercentile = 0.40f;                // the bin that stands for no signal
-    public const int MaxPreCandidates = 1000;                 // candidates before duplicates are removed
-    public const int MaxCandidates = 600;                     //   ... and after
+    public const int MaxCandidates = 600;                     // candidates of a pass, without duplicates
     public const float DupFreq = 4.0f;                        // two candidates nearer than this in Hz ...
     public const float DupTime = 0.04f;                       //   ... and s are one
 

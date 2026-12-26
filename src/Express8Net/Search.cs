@@ -188,13 +188,14 @@ internal sealed unsafe class Search
         foreach (ref float v in near) v /= nearNoise;
         foreach (ref float v in far) v /= farNoise;
 
-        // strongest bins first: the best lag near the nominal time, and the best anywhere if that is another one
+        // strongest bins first: the best lag near the nominal time, and the best anywhere if that is another one. All bins
+        // count: a strong signal that starts at another time can have one of the lowest values near the nominal one.
         var found = new List<Candidate>();
         void Add(int bin, int lag, float sync)
         {
-            if (sync >= threshold && found.Count < MaxPreCandidates) found.Add(new(bin*SpecDf, (lag - 0.5f)*(SpecStep/(float)SampleRate), sync));
+            if (sync >= threshold) found.Add(new(bin*SpecDf, (lag - 0.5f)*(SpecStep/(float)SampleRate), sync));
         }
-        for (int i = count - 1; i >= Math.Max(count - MaxPreCandidates, 0); i--)
+        for (int i = count - 1; i >= 0; i--)
         {
             int bin = _low + order[i];
             Add(bin, _nearLag[bin], _near[bin]);
