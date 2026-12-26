@@ -32,6 +32,9 @@ internal sealed unsafe class CandidateDecoder
     // channel tracker the rest finds few more, so depth 2 leaves it out.
     private static readonly int[] _setsNormal = [0, 1, 2, 3], _setsExtra = [0, TrackLlr], _setsExtraDeep = [0, TrackLlr, 1, 2, 3];
 
+    private static readonly int[] _setTracked = [TrackLlr];
+    private static readonly int[] _setsShifted = [1, 2];      // a small change of frequency only matters over 2 or 3 symbols
+
     private Tracker? _tracker;                                // made when it is first needed
     private readonly Memory<float> _tracked = new(BitPad), _learnt = new(BitPad), _prior = new(BitPad);
 
@@ -42,7 +45,6 @@ internal sealed unsafe class CandidateDecoder
     /// <param name="failure">Why there is none.</param>
     public Signal? Decode(in Candidate candidate, float noise, PassContext context, out Failure failure)
     {
-        const float Step = 1f/DownRate;
         float freq = candidate.Freq;
         Downsample(context.Band, freq);
         int nominal = (int)MathF.Floor((candidate.Time + NominalStart)*DownRate + 0.5f), start = 0, offset = FreqOffsets/2;
@@ -60,12 +62,12 @@ internal sealed unsafe class CandidateDecoder
         most = float.MinValue;
         int centre = start;
         for (int i = centre - TimeRefine; i <= centre + TimeRefine; i++) if (SyncPower(i, FreqOffsets/2) is var s && s > most) (most, start) = (s, i);
-        float time = (start - 1)*Step;
 
         int good = SyncSymbols(start);
         failure = Failure.Sync;
         if (good <= SyncReject) return null;
-        SoftBits(start);
+        DataTones(start);
+        SoftBits();
         bool extraDeep = context.ExtraDeep, deep = context.Depth == DepthDeep;
         int[] order = _setsNormal;
         int tries = context.Depth == DepthFast ? OsdNone : deep ? OsdTriesDeep : OsdOnBits;
@@ -91,14 +93,75 @@ internal sealed unsafe class CandidateDecoder
             float distance;
             if (extra is null && order[pass] == TrackLlr ? !DecodeTracked(tries, out errors, out distance)
                 : !LdpcDecoder.Decode(soft, _known.At, tries, _word.At, out errors, out distance)) continue;
-            byte[] bits = _word.Span[..MsgBits].ToArray();
-            if (MessageText.Unpack(bits, context.Calls, learn: false) is null) continue;
-            byte[] tones = LdpcCode.Tones(bits);
-            if (extraDeep && errors > TrackCheckErrors && !IsBelievable(tones, extra?.Known)) continue;
-            float snr = SnrOf(tones, noise);
-            failure = Failure.TryAgain;
-            if (good <= SyncWeak && snr < SnrMin) return null;               // too weak to be believed
-            return new(bits, tones, freq, time, MathF.Max(snr, SnrMin), candidate.Sync, errors, distance, extra?.Type ?? 0);
+            Signal? signal = Accept(candidate, freq, start, good, errors, distance, extra, second: false, noise, context, out bool tooWeak);
+            if (tooWeak) failure = Failure.TryAgain;
+            if (tooWeak || signal is not null) return signal;
+        }
+        // the tracker has told that there is a signal; without it, enough sync symbols have to be right
+        if (context.Depth == DepthFast || (extraDeep ? order.Length == 0 : good < SyncSecondTry)) return null;
+        return SecondTry(candidate, freq, start, noise, tries, context);
+    }
+
+    /// <summary>The error correction has found a codeword, in _word: is it a message? Returns the signal, or null. What only
+    /// depth 3 or a second try finds is checked more strictly.</summary>
+    /// <param name="candidate">What is being decoded.</param>
+    /// <param name="freq">Its frequency.</param>
+    /// <param name="start">Its first sample.</param>
+    /// <param name="good">Number of good sync symbols.</param>
+    /// <param name="errors">Errors that were corrected.</param>
+    /// <param name="distance">Their weight.</param>
+    /// <param name="apriori">What was known, or null.</param>
+    /// <param name="second">Is this a second try?</param>
+    /// <param name="noise">See Decode.</param>
+    /// <param name="context">See there.</param>
+    /// <param name="tooWeak">It cannot be believed, and other soft bits will not help.</param>
+    private Signal? Accept(in Candidate candidate, float freq, int start, int good, int errors, float distance, Apriori? apriori, bool second,
+        float noise, PassContext context, out bool tooWeak)
+    {
+        const float Step = 1f/DownRate;
+        tooWeak = false;
+        byte[] bits = _word.Span[..MsgBits].ToArray();
+        if (MessageText.Unpack(bits, context.Calls, learn: false) is null) return null;
+        byte[] tones = LdpcCode.Tones(bits);
+        bool strict = context.ExtraDeep || second || context.Depth == DepthDeep;
+        if (strict && errors > TrackCheckErrors && !IsBelievable(tones, apriori?.Known)) return null;
+        float snr = SnrOf(tones, noise);
+        tooWeak = good <= SyncWeak && snr < SnrMin;
+        return tooWeak ? null : new(bits, tones, freq, (start - 1)*Step, MathF.Max(snr, SnrMin), candidate.Sync, errors, distance, apriori?.Type ?? 0);
+    }
+
+    /// <summary>A signal is there, but it did not decode. The best time and frequency for the sync symbols is not always the best
+    /// for the others: another signal, noise or fading may have moved it. So try again a little beside it. _re and _im hold
+    /// its band. Returns the signal, or null.</summary>
+    private Signal? SecondTry(in Candidate candidate, float freq, int start, float noise, int tries, PassContext context)
+    {
+        bool extraDeep = context.ExtraDeep, deep = context.Depth == DepthDeep;
+        (int Time, int Freq)[] steps = extraDeep ? TrackTrySteps : SecondTrySteps;
+        int count = deep ? steps.Length : extraDeep ? TrackTries : SecondTries, shift = 0;          // shift: of the band in _re and _im
+        _known.Span.Clear();
+        for (int i = 0; i < count; i++)
+        {
+            int at = start + steps[i].Time;
+            float near = freq + steps[i].Freq*SecondTryHz;
+            if (steps[i].Freq != shift) Downsample(context.Band, near);
+            shift = steps[i].Freq;
+            int good = SyncSymbols(at);
+            if (good <= SyncReject) continue;
+            DataTones(at);
+            if (extraDeep)
+            {
+                _tracker!.Prepare(_power.At, _ampR.At, _ampI.At);
+                if (_tracker.Track(null, null, _tracked.At) < TrackAll) continue;
+            }
+            else SoftBits();
+            foreach (int set in extraDeep ? _setTracked : shift == 0 ? _setsNormal : _setsShifted)
+            {
+                int errors;
+                float distance;
+                if (extraDeep ? !DecodeTracked(tries, out errors, out distance)
+                    : !LdpcDecoder.Decode(_soft.At + set*BitPad, _known.At, OsdOnBits, _word.At, out errors, out distance)) continue;
+                if (Accept(candidate, near, at, good, errors, distance, null, second: true, noise, context, out _) is { } signal) return signal;
+            }
         }
         return null;
     }
@@ -270,11 +333,19 @@ internal sealed unsafe class CandidateDecoder
         for (int i = 0; i < BitPad; i += Lanes) (scale*(Simd.Load(soft + i)/spread)).Store(soft + i);
     }
 
+    private void DataTones(int start)
+    {
+        for (int h = 0; h < 2; h++)
+        {
+            for (int k = 0; k < DataSymbols/2; k++) Demodulate(start, CostasLen + h*CostasStep + k);
+        }
+    }
+
     /// <summary>Soft bits from the data symbols: for groups of 1, 2 and 3 symbols, the largest power of the sum of tone
     /// amplitudes over all tone patterns with a bit set, compared with the same for the bit clear. The largest
     /// powers are kept per tone of each symbol, which serves all its bits. A group that runs past the data borrows
     /// the next (sync) symbol, as in WSJT-X.</summary>
-    private void SoftBits(int start)
+    private void SoftBits()
     {
         const int Half = DataSymbols/2;
         float* ampR = _ampR.At, ampI = _ampI.At, m = stackalloc float[3*Tones];
@@ -282,7 +353,6 @@ internal sealed unsafe class CandidateDecoder
         for (int h = 0; h < 2; h++)
         {
             int first = CostasLen + h*CostasStep, bit = h*Half*SymbolBits;
-            for (int k = 0; k < Half; k++) Demodulate(start, first + k);
             float* one = _soft.At, two = one + BitPad, three = two + BitPad, ratio = three + BitPad;
             for (int k = 0; k < Half; k++)
             {
@@ -370,7 +440,8 @@ internal sealed unsafe class CandidateDecoder
     private bool IsBelievable(byte[] tones, byte[]? known)
     {
         int unknown = MsgBits - (known?.AsSpan(0, MsgBits).Count((byte)1) ?? 0);
-        _tracker!.Prepare(_power.At, _ampR.At, _ampI.At, tones);
+        _tracker ??= new();
+        _tracker.Prepare(_power.At, _ampR.At, _ampI.At, tones);
         float message = _tracker.Track(tones, null, null), any = _tracker.Track(null, null, null);
         _tracker.Prepare(_power.At, _ampR.At, _ampI.At);      // as it was
         return message - any - (float)Ln2*unknown >= -TrackCheckSlack - TrackCheckShare*any;

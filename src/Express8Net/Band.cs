@@ -15,7 +15,7 @@ internal enum Failure { None, Sync, Decode, TryAgain }
 /// band it is demodulated from, add up to less than 1e-8 of that band's energy (-80 dB).</summary>
 internal sealed unsafe class Band
 {
-    private record struct Attempt(float Freq, float Time, int Pass, int Next, Failure Failure, int Depth);
+    private record struct Attempt(float Freq, float Time, int Pass, int Next, Failure Failure, int Method);
 
     private readonly Memory<float> _z = new(BandFft + 2);
     private readonly Memory<float>[] _re = [new(BandMaxBin), new(BandMaxBin)], _im = [new(BandMaxBin), new(BandMaxBin)];
@@ -86,7 +86,7 @@ internal sealed unsafe class Band
 
     /// <summary>Has the candidate failed before, and has its band not changed since? apriori: known bits will be tried, which
     /// may succeed where nothing else did.</summary>
-    public bool WouldFail(in Candidate candidate, int depth, bool apriori)
+    public bool WouldFail(in Candidate candidate, int method, bool apriori)
     {
         // the demodulator reads 1.5 tones below to 8.5 above, after moving the frequency by up to 2.5 Hz
         int from = Math.Max((int)(candidate.Freq - FreqSearch - BandBelow*Baud) - 1, 0);
@@ -94,7 +94,7 @@ internal sealed unsafe class Band
         for (int i = _last[BinOf(candidate.Freq)]; i >= 0; i = _attempts[i].Next)
         {
             Attempt a = _attempts[i];
-            if (a.Freq != candidate.Freq || a.Time != candidate.Time || !(a.Failure == Failure.Sync || !apriori && a.Depth == depth)) continue;
+            if (a.Freq != candidate.Freq || a.Time != candidate.Time || !(a.Failure == Failure.Sync || !apriori && a.Method == method)) continue;
             double moved = 0;                                 // amplitudes add up at worst
             for (int p = a.Pass + 1; p < _passes; p++) moved += Math.Sqrt(_change[p][to] - _change[p][from]);
             if (moved*moved <= ReuseChange*(_energy[to] - _energy[from])) return true;
@@ -102,10 +102,11 @@ internal sealed unsafe class Band
         return false;
     }
 
-    public void RecordFailure(in Candidate candidate, int depth, Failure failure)
+    /// <summary>Remembers that a candidate failed in this pass. method: what it was tried with, any number.</summary>
+    public void RecordFailure(in Candidate candidate, int method, Failure failure)
     {
         ref int last = ref _last[BinOf(candidate.Freq)];
-        _attempts.Add(new(candidate.Freq, candidate.Time, _passes - 1, last, failure, depth));
+        _attempts.Add(new(candidate.Freq, candidate.Time, _passes - 1, last, failure, method));
         last = _attempts.Count - 1;
     }
 }

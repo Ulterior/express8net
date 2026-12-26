@@ -97,6 +97,7 @@ internal static class Constants
     public const float EarlyMaxDt = 0.396f;                   // s: later signals are not complete at the middle stage
     public const int PassesFast = 2;                          // passes per stage at depth 1 ...
     public const int PassesFull = 3;                          //   ... and at depths 2 and 3
+    public const int TriedTracker = 8;                        // added to the depth for failed candidates that were tried with the tracker
     public const int MaxPasses = 10;                          // searches per recording
 
     // band searched, Hz
@@ -135,6 +136,12 @@ internal static class Constants
     public const int SyncWeak = 10;                           // with at most this many it needs SnrMin
     public const int LlrSets = 4;                             // sets of soft bits: 1, 2, 3 symbols, ratios
     public const float LlrScale = 2.83f;
+    // Second try of a signal that did not decode, a little beside the best time and frequency of its sync symbols: steps of
+    // 5 ms and of SecondTryHz. The first SecondTries at depth 2, all at depth 3.
+    public const int SyncSecondTry = 10;                      // least number of good sync symbols
+    public const int SecondTries = 4;
+    public const float SecondTryHz = 0.25f;
+    public static readonly (int Time, int Freq)[] SecondTrySteps = [(-1, 0), (1, 0), (0, -1), (0, 1), (-2, 0), (2, 0), (0, -2), (0, 2)];
     public const float LlrLimit = 3.0e38f;                    // anything larger is no number
     public const int MaxHardErrors = 36;
     public const float SnrMin = -24f;                         // dB
@@ -197,6 +204,9 @@ internal static class Constants
     public const float TrackFeedbackMax = 8f;
     public const float TrackKnown = 20f;                      // log-likelihood ratio of a bit that is known a priori
     public const int TrackOsdTries = 2;
+    public const int TrackTries = 3;                          // second tries, as above: at depth 2; all of these at depth 3
+    public static readonly (int Time, int Freq)[] TrackTrySteps =
+        [(-1, 0), (1, 0), (-2, 0), (2, 0), (-3, 0), (3, 0), (0, -1), (0, 1), (0, -2), (0, 2)];
     public const float TrackUnlikely = 5f;                    // models this much (e^5) less likely than the best are left out
     public const float TrackSnrMin = 0.5f;                    // signal to noise in a tone is taken as at least this ...
     public const float TrackSnrMax = 40f;                     //   ... and at most this

@@ -3,30 +3,33 @@
 express8net decodes 15-second FT8 recordings, makes FT8 signals and draws spectrograms, for .NET 10.
 It is all C#, with no native libraries, and runs on Windows and Linux.
 
-**New in 1.1: [`--extra-deep`](#--extra-deep)** (`ExtraDeep` in the library) decodes signals that are about 1 dB
-weaker, and many more next to strong ones. In the 54 test recordings it finds 458 messages instead of 417.
-[Known callsigns](#known-callsigns-apriori) now help with many more signals, too.
+**Decodes signals down to about -23 dB SNR, up to about 1.8 dB weaker than the standard WSJT-X decoder does.** See
+[Sensitivity](https://github.com/Ulterior/express8c#sensitivity) of the C version, which finds the same.
+
+**New in 1.2: more signals at depth 2 and 3, and nothing gets lost.** A signal that does not decode gets a
+[second try](https://github.com/Ulterior/express8c/blob/main/OPTIMIZATIONS.md#keep-everything-and-a-second-try), a little beside its best time and
+frequency. Depth 3 and [`--extra-deep`](#--extra-deep) (`ExtraDeep` in the library) now keep every message that depth 2 finds. Version
+1.1.2 found more because it no longer [misses strong signals](#why-strong-signals-were-missed).
+
+| Messages in the 54 test recordings | 1.1.1 | 1.1.2 | 1.2.0 |
+|---|---|---|---|
+| Depth 1 | 343 | 353 | 353 |
+| Depth 2 | 403 | 417 | 430 |
+| Depth 3 | 415 | 429 | 447 |
+| Depth 2, `--extra-deep` | 444 | 458 | 481 |
+| Depth 3, `--extra-deep` | 448 | 464 | 494 |
 
 ### Why strong signals were missed
 
 It was a real bug, and WSJT-X's own code has it too. The search scores each frequency for signals starting near the normal
 time, then checks only the best 1,000. The normal band has 1,217. A strong signal starting more than 0.4 s off scores very
-badly there, so it could be among the 217 never checked. Since version 1.1.2 all of them are checked:
-
-| Messages in the 54 test recordings | Before | Now |
-|---|---|---|
-| Depth 1 | 343 | 353 |
-| Depth 2 | 403 | 417 |
-| Depth 3 | 415 | 429 |
-| Depth 2, `--extra-deep` | 444 | 458 |
-| Depth 3, `--extra-deep` | 448 | 464 |
-
-Every message found before is still found.
+badly there, so it could be among the 217 never checked. Since version 1.1.2 all of them are checked.
+That found 10 to 16 more messages in the 54 test recordings and lost none.
 [More about it](https://github.com/Ulterior/express8c/blob/main/OPTIMIZATIONS.md#strong-signals-that-were-missed)
 
 ### Example and speed
 
-![Spectrogram of a recording with 23 decoded messages](https://raw.githubusercontent.com/Ulterior/express8net/main/docs/spectrogram.png)
+![Spectrogram of a recording with 25 decoded messages](https://raw.githubusercontent.com/Ulterior/express8net/main/docs/spectrogram.png)
 
 **Decoding speed comparison** on 2 cores of an Intel Xeon server (virtual machine, 8 GB of memory, Linux x64):
 
@@ -34,22 +37,22 @@ Every message found before is still found.
 |---|---|---|---|---|---|---|
 | [express8c](https://github.com/Ulterior/express8c) (C) | 15 ms | 36 ms | 87 ms | 9 ms | 22 ms | 52 ms |
 | [express8js](https://github.com/Ulterior/express8js) (JavaScript, Node.js 22) | 126 ms | 302 ms | 669 ms | – | – | – |
-| [express8net](https://github.com/Ulterior/express8net) (C#, .NET 10) | 48 ms | 94 ms | 162 ms | 27 ms | 54 ms | 92 ms |
+| [express8net](https://github.com/Ulterior/express8net) (C#, .NET 10) | 45 ms | 96 ms | 202 ms | 25 ms | 54 ms | 114 ms |
 | [express8java](https://github.com/Ulterior/express8java) (Java 21) | 71 ms | 132 ms | 221 ms | 38 ms | 74 ms | 123 ms |
 | [express8rust](https://github.com/Ulterior/express8rust) (Rust) | 18 ms | 39 ms | 78 ms | 11 ms | 24 ms | 45 ms |
 
 ST is 1 thread and MT4 is 4 threads, which share the 2 cores here. The times are averages per 15-second recording over the
 54 test recordings, for the decoding alone, once the program has warmed up. express8js always uses 1 thread.
 
-express8c 1.3 and express8js 1.2 find more messages than the others: 430 instead of 417 at depth 2 and 447 instead of 429 at depth 3.
+express8c 1.3, express8js 1.2 and express8net 1.2 find more messages than the others: 430 instead of 417 at depth 2 and 447 instead of 429 at depth 3.
 
-With `--extra-deep`, which finds more messages (in express8net 458 instead of 417 at depth 2, and 464 instead of 429 at depth 3; express8c 1.3 and express8js 1.2 find 481 and 494):
+With `--extra-deep` these three find 481 messages at depth 2 and 494 at depth 3, the others 458 and 464:
 
 | Project | Depth 2 ST | Depth 3 ST | Depth 2 MT4 | Depth 3 MT4 |
 |---|---|---|---|---|
 | [express8c](https://github.com/Ulterior/express8c) (C) | 94 ms | 146 ms | 57 ms | 85 ms |
 | [express8js](https://github.com/Ulterior/express8js) (JavaScript, Node.js 22) | 773 ms | 1251 ms | – | – |
-| [express8net](https://github.com/Ulterior/express8net) (C#, .NET 10) | 185 ms | 319 ms | 110 ms | 179 ms |
+| [express8net](https://github.com/Ulterior/express8net) (C#, .NET 10) | 217 ms | 307 ms | 124 ms | 169 ms |
 | [express8java](https://github.com/Ulterior/express8java) (Java 21) | 312 ms | 529 ms | 172 ms | 290 ms |
 | [express8rust](https://github.com/Ulterior/express8rust) (Rust) | 91 ms | 176 ms | 53 ms | 99 ms |
 
@@ -152,8 +155,8 @@ One decoder can only decode one recording at a time. To decode several at once, 
 ### Known callsigns (`Apriori`)
 
 When you wait for an answer, most of the next message is known already. With `Apriori` the decoder uses that to
-find weaker signals near `QsoFrequency`. In a test with 240 signals at -22.5 dB it decoded 138 instead of 5, and
-together with `ExtraDeep` 215 instead of 94.
+find weaker signals near `QsoFrequency`. In a test with 240 signals at -22.5 dB it decoded 163 instead of 7, and
+together with `ExtraDeep` 217 instead of 132.
 
 ```csharp
 decoder.Decode(samples, new() { Apriori = true, MyCall = "LY1H", HisCall = "K1ABC", QsoFrequency = 1210, QsoState = QsoState.RogerReport });
@@ -220,45 +223,48 @@ One line per message goes to standard output, after a header line. The columns a
 
 | Depth | How it works | Decodes in the 54 test recordings | 1 thread | 4 threads |
 |---|---|---|---|---|
-| 1, `Fast` | One stage, basic error correction | 353 | 48 ms | 27 ms |
-| 2, `Normal` | Three stages, stronger error correction | 417 | 94 ms | 54 ms |
-| 3, `Deep` | As 2, but also tries weaker candidates and harder error correction | 429 | 162 ms | 92 ms |
-| 2 `--extra-deep` | As 2, and follows the phase of the signals, see [below](#--extra-deep) | 458 | 185 ms | 110 ms |
-| 3 `--extra-deep` | As 3, follows the phase too, and searches one more round | 464 | 319 ms | 179 ms |
+| 1, `Fast` | One stage, basic error correction | 353 | 45 ms | 25 ms |
+| 2, `Normal` | Three stages, stronger error correction, a second try for signals that do not decode | 430 | 96 ms | 54 ms |
+| 3, `Deep` | All of depth 2, then weaker candidates and harder error correction on what is left | 447 | 202 ms | 114 ms |
+| 2 `--extra-deep` | All of depth 2, then follows the phase of the signals that are left, see [below](#--extra-deep) | 481 | 217 ms | 124 ms |
+| 3 `--extra-deep` | The same, and tries harder | 494 | 307 ms | 169 ms |
 
 The times are averages per recording for a decoder that stays in memory, measured like those at the top.
 
 ### `--extra-deep`
 
-Decodes signals that are about 1 dB weaker, and many more next to strong ones, but takes a bit more than twice as long.
-The normal soft decisions compare tones within groups of up to 3 symbols. With this option the decoder follows the phase
-and strength of a signal through all 79 symbols. It also refines the timing of the signals that it subtracts, and at
-depth 3 it repeats the later stages once more, in another way, to find what is left.
+Decodes signals that are 0.8 to 1.4 dB weaker than depth 2 does, and many more next to strong ones, but takes
+about 2.5 times as long. It works in three steps:
+
+1. It runs the normal decoder at depth 2 and keeps every message, so nothing it finds can get lost.
+2. It takes these signals out of the recording with refined timing, and looks at what is left in another way. The normal
+   soft decisions compare tones within groups of up to 3 symbols. Now the decoder follows the phase and strength of a signal
+   through all 79 symbols.
+3. If a signal is there but does not decode, it gets a second try here, too, 5 or 10 ms beside the best time. At depth 3 there
+   are more tries, up to 15 ms and 0.5 Hz beside it.
 
 Synthetic signals at depth 2, each decoded with and without the option:
 
 | | Without | `--extra-deep` | Gain |
 |---|---|---|---|
-| Plain noise | 46.5% | 66.6% | +1.2 dB |
-| Slow fading | 73.3% | 81.0% | +1.1 dB |
-| Fast fading | 72.7% | 78.6% | +0.8 dB |
-| Drift up to ±2 Hz | 58.9% | 69.3% | +0.8 dB |
-| Noise pulses | 69.8% | 79.1% | +1.3 dB |
-| Next to a strong signal | 65.2% | 79.2% | – |
-| Busy band | 69.1% | 75.3% | – |
+| Plain noise | 53.4% | 75.9% | +1.4 dB |
+| Slow fading | 76.9% | 84.0% | +1.0 dB |
+| Fast fading | 75.7% | 81.2% | +0.8 dB |
+| Drift up to ±2 Hz | 62.9% | 73.8% | +0.9 dB |
+| Noise pulses | 71.1% | 81.0% | +1.4 dB |
+| Next to a strong signal | 67.4% | 82.1% | – |
+| Busy band | 69.8% | 76.9% | – |
 
-- In the 54 test recordings it finds 42 more messages at depth 2 and loses 1. At depth 3 it finds 35 more and loses
-  none.
+- In the 54 test recordings it finds 51 more messages than depth 2 and loses none. With depth 3 it finds 64 more.
 - It works at depth 2 and 3. If you give no depth, the program uses depth 2.
-- It can lose a signal that the normal decoder finds, but that is rare: of 37,244 synthetic signals it gained 4,085 and
-  lost 36.
-- False decodes in 2,550 synthetic recordings: 9 at depth 2 instead of 3, and 13 at depth 3 instead of 9. In 6,000
-  recordings of noise alone there were none.
-- `--refine-fix` of version 1.0 (`RefineFix` in the library) still works by itself. It is the last part of
-  `--extra-deep` at depth 3.
+- Of 34,027 synthetic signals it gained 3,482 at depth 2 and 3,964 at depth 3, and lost none that depth 2 finds. A signal
+  that only depth 3 without the option finds can be missing, but that is rare.
+- False decodes in these 2,450 synthetic recordings: 6 at depth 2 instead of 4, and 8 at depth 3 instead of 10. In
+  6,000 recordings of noise alone there were none.
+- `--refine-fix` of earlier versions (`RefineFix` in the library) still works at depth 2. Depth 3 and `--extra-deep` include it.
 
 The synthetic signals were measured with the C version, which gives the same results in all 54 test recordings. Its
-[OPTIMIZATIONS.md](https://github.com/Ulterior/express8c/blob/main/OPTIMIZATIONS.md#extra-deep-decoding) has the method
+[OPTIMIZATIONS.md](https://github.com/Ulterior/express8c/blob/main/OPTIMIZATIONS.md#keep-everything-and-a-second-try) has the method
 and all measurements.
 
 ### Hashed callsigns
@@ -357,7 +363,7 @@ runs. Native programs do not have this delay. Most of the time goes into Fourier
 dotnet test -c Release
 ```
 
-The 54 recordings are decoded at each depth, with and without `--extra-deep` and `--refine-fix`, and compared with the output of express8c 1.2.1.
+The 54 recordings are decoded at each depth, with and without `--extra-deep` and `--refine-fix`, and compared with the output of express8c 1.3.0.
 The messages, SNR, times and frequencies are the same. One of the sync strengths differs in the last digit.
 Other tests cover every form of message, the programs and their exit codes. Tested on Linux x64, also with the AVX2, AVX
 and all other vector instructions switched off, and with the Windows build under Wine.
