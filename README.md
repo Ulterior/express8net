@@ -39,15 +39,14 @@ That found 10 to 16 more messages in the 54 test recordings and lost none.
 | [express8js](https://github.com/Ulterior/express8js) (JavaScript, Node.js 22) | 126 ms | 302 ms | 669 ms | – | – | – |
 | [express8net](https://github.com/Ulterior/express8net) (C#, .NET 10) | 45 ms | 96 ms | 202 ms | 25 ms | 54 ms | 114 ms |
 | [express8java](https://github.com/Ulterior/express8java) (Java 21) | 73 ms | 148 ms | 297 ms | 39 ms | 81 ms | 169 ms |
-| [express8rust](https://github.com/Ulterior/express8rust) (Rust) | 18 ms | 39 ms | 78 ms | 11 ms | 24 ms | 45 ms |
+| [express8rust](https://github.com/Ulterior/express8rust) (Rust) | 19 ms | 45 ms | 102 ms | 11 ms | 27 ms | 58 ms |
 
 ST is 1 thread and MT4 is 4 threads, which share the 2 cores here. The times are averages per 15-second recording over the
 54 test recordings, for the decoding alone, once the program has warmed up. express8js always uses 1 thread.
 
-express8rust 1.1 finds fewer messages than the others: 417 instead of 430 at depth 2
-and 429 instead of 447 at depth 3.
+All find the same messages: 430 at depth 2 and 447 at depth 3.
 
-With `--extra-deep` it finds 458 messages at depth 2 and 464 at depth 3, the others 481 and 494:
+With `--extra-deep` they find 481 at depth 2 and 494 at depth 3:
 
 | Project | Depth 2 ST | Depth 3 ST | Depth 2 MT4 | Depth 3 MT4 |
 |---|---|---|---|---|
@@ -55,7 +54,7 @@ With `--extra-deep` it finds 458 messages at depth 2 and 464 at depth 3, the oth
 | [express8js](https://github.com/Ulterior/express8js) (JavaScript, Node.js 22) | 773 ms | 1251 ms | – | – |
 | [express8net](https://github.com/Ulterior/express8net) (C#, .NET 10) | 217 ms | 307 ms | 124 ms | 169 ms |
 | [express8java](https://github.com/Ulterior/express8java) (Java 21) | 377 ms | 559 ms | 210 ms | 303 ms |
-| [express8rust](https://github.com/Ulterior/express8rust) (Rust) | 91 ms | 176 ms | 53 ms | 99 ms |
+| [express8rust](https://github.com/Ulterior/express8rust) (Rust) | 114 ms | 181 ms | 64 ms | 101 ms |
 
 It is a translation of [express8c](https://github.com/Ulterior/express8c), the C version. On the 54 test
 recordings, both find exactly the same messages at every depth. There is also a version in
@@ -156,8 +155,8 @@ One decoder can only decode one recording at a time. To decode several at once, 
 ### Known callsigns (`Apriori`)
 
 When you wait for an answer, most of the next message is known already. With `Apriori` the decoder uses that to
-find weaker signals near `QsoFrequency`. In a test with 240 signals at -22.5 dB it decoded 163 instead of 7, and
-together with `ExtraDeep` 217 instead of 132.
+find weaker signals near `QsoFrequency`. In a test with 240 signals at -22.5 dB it decoded 138 instead of 10, and
+together with `ExtraDeep` 215 instead of 149.
 
 ```csharp
 decoder.Decode(samples, new() { Apriori = true, MyCall = "LY1H", HisCall = "K1ABC", QsoFrequency = 1210, QsoState = QsoState.RogerReport });
