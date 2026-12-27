@@ -11,6 +11,9 @@ in the way, and finds stations almost on top of a stronger one. A `*` marks what
 [country of the caller](#country-of-the-caller), and `--json` prints the messages as [JSON](#json). There are also fewer
 [false free texts](https://github.com/Ulterior/express8c/blob/main/OPTIMIZATIONS.md#false-free-texts) such as `4B+HUILPVLMHG`.
 
+**Also new in 1.3: [`kiwi-sdr-skimmer`](#live-from-a-kiwisdr)** decodes FT8 live from a KiwiSDR receiver on the internet and prints the
+messages in the terminal. It needs no radio and no sound card.
+
 **New in 1.2: more signals at depth 2 and 3, and nothing gets lost.** A signal that does not decode gets a
 [second try](https://github.com/Ulterior/express8c/blob/main/OPTIMIZATIONS.md#keep-everything-and-a-second-try), a little beside its best time and
 frequency. Depth 3 and [`--extra-deep`](#--extra-deep) (`ExtraDeep` in the library) now keep every message that depth 2 finds. Version
@@ -72,6 +75,7 @@ recordings, both find exactly the same messages at every depth. There is also a 
 [Decoder program](#decoder-program) ·
 [Spectrogram](#spectrogram) ·
 [Encoder program](#encoder-program) ·
+[Live from a KiwiSDR](#live-from-a-kiwisdr) ·
 [Programs without .NET](#programs-without-net) ·
 [Speed](#speed) ·
 [Tests](#tests) ·
@@ -379,6 +383,69 @@ express8net-encode multift8 [options] <out.wav> <messages.txt>
 | 60, 70 | The output cannot be written, the input cannot be read |
 | 255 | No messages, or more than 254 |
 
+## Live from a KiwiSDR
+
+[KiwiSDR](http://kiwisdr.com) receivers are shortwave radios that their owners share on the internet. `kiwi-sdr-skimmer` connects to one,
+decodes every 15-second slot and prints the messages. **Enter** changes to another receiver, Ctrl+C stops:
+
+```
+kiwi-sdr-skimmer <frequency in kHz> [address] [options]
+```
+
+| Command | Does |
+|---|---|
+| `kiwi-sdr-skimmer` | shows the help |
+| `kiwi-sdr-skimmer 14074` | decodes 20 m, on a random receiver from the list |
+| `kiwi-sdr-skimmer 18100 sa4bna.hopto.org:8073` | decodes 17 m, on this receiver |
+| `kiwi-sdr-skimmer 14074 --extra-deep --cty.dat` | finds more weak signals, and shows the country of the caller |
+| `kiwi-sdr-skimmer 14074 --json > log.json` | writes the messages as [JSON](#json) to a file |
+
+In the [release](https://github.com/Ulterior/express8net/releases) the program is in the folder `examples/kiwi-sdr-skimmer`. From the source code:
+
+```sh
+dotnet run -c Release --project examples/kiwi-sdr-skimmer -- 14074 --extra-deep --cty.dat
+```
+
+```
+receiving 44.27.141.185:8073, 18100.000 kHz USB, -99 dBm
+---- 10:14:00 UTC  44.27.141.185:8073  -103 dBm
+101400    4   0.2  1047 ~  YO4GOU F6EXV IN94       France
+101400    3   0.6  2018 ~  E21EIC GM0KMJ IO86      Scotland
+101400  -10* -0.2  1179 ~  CQ RA2FCL KO04          Kaliningrad
+```
+
+The columns are the time (UTC), SNR in dB, time offset in s, audio frequency in Hz and the message, as in WSJT-X. A `*` after the SNR marks
+what only `--extra-deep` found. With `--json` the objects have these fields in place of `file` and `index`:
+
+| Field | Meaning |
+|---|---|
+| `time` | Start of the slot, UTC |
+| `receiver`, `level_dbm`, `received` | Address of the receiver, level of its signal, and the part of the slot that arrived, 1 for all of it |
+| `dial_khz`, `rf_khz` | Frequency of the receiver, and of the lowest tone of the signal |
+
+**The delay.** The audio arrives late, often by more than a second, because of the receiver's buffer and the network. The program measures
+this with the time offsets of the first messages and corrects it. It takes one or two slots after each change of the receiver.
+
+**The list.** `kiwi_receivers.txt`, next to the program, holds 849 receivers, 36 of them with `https`. Without an address the program takes them
+in random order, and so it does when you press Enter. If a receiver is full, does not answer or stops sending, it prints the error and goes on
+to another one; an address you give is tried first. You can edit the list: one address per line.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--depth N` | 3 | Depth, 1 to 3 |
+| `--extra-deep` | off | As in the [decoder](#--extra-deep); needs depth 2 or 3 |
+| `--json` | off | Print each message as a [JSON](#json) object |
+| `--cty.dat`, `--cty.dat=FILE` | off | Add the [country of the caller](#country-of-the-caller) |
+| `--user NAME` | `express8net` | Shown to the owner in the list of users; your callsign is a good choice |
+| `--password PW` | none | Only sent to the address you give |
+| `--list FILE` | `kiwi_receivers.txt` | Another list; an empty file makes it stay with the address you give |
+| `--cf HZ`, `--bw HZ` | 1500, 2400 | Centre and width of the received audio band |
+| `--save FOLDER` | off | Also saves every slot as a WAV file |
+
+The computer's clock should be right to about a second. Many receivers limit the time per day for each user. It is a translation of the
+[one in express8c](https://github.com/Ulterior/express8c#live-from-a-kiwisdr), which cannot use receivers with `https`. `KiwiSource.cs` and `Connection.cs`
+are the connection to the receiver by itself, for your own program.
+
 ## Programs without .NET
 
 Published like this, a program is one file that needs no .NET on the computer. The decoder also needs `cty.dat` next to it for `--cty.dat`:
@@ -387,7 +454,7 @@ Published like this, a program is one file that needs no .NET on the computer. T
 dotnet publish src/Decode -c Release -r win-x64 -p:PublishAot=true -o out
 ```
 
-Use `linux-x64` on Linux, and `src/Encode` for the encoder. This makes a small native program that starts at once. It
+Use `linux-x64` on Linux, `src/Encode` for the encoder, and `examples/kiwi-sdr-skimmer` for the skimmer. This makes a small native program that starts at once. It
 has to be made on the system it is for, needs a processor with AVX2 (Intel since 2013, AMD since 2015), and the
 [C++ build tools](https://aka.ms/nativeaot-prerequisites) have to be installed.
 

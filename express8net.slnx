@@ -8,6 +8,9 @@
   <Folder Name="/src/Encode/">
     <Project Path="src/Encode/express8net-encode.csproj" />
   </Folder>
+  <Folder Name="/examples/">
+    <Project Path="examples/kiwi-sdr-skimmer/kiwi-sdr-skimmer.csproj" />
+  </Folder>
   <Folder Name="/test/">
     <Project Path="test/Express8Net.Tests/Express8Net.Tests.csproj" />
   </Folder>

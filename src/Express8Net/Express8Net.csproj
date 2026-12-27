@@ -16,6 +16,7 @@
     <PackageReference Include="NumSharp" Version="0.81.0" />
     <InternalsVisibleTo Include="express8net-decode" />
     <InternalsVisibleTo Include="express8net-encode" />
+    <InternalsVisibleTo Include="kiwi-sdr-skimmer" />
     <InternalsVisibleTo Include="Express8Net.Tests" />
     <None Include="../../README.md;../../NOTICE;../../LICENSE" Pack="true" PackagePath="/" />
     <Using Include="Express8Net.Constants" Static="true" />

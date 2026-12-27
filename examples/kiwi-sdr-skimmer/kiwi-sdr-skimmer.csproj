@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../../src/Programs.props" />
+  <PropertyGroup>
+    <RootNamespace>KiwiSdrSkimmer</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- the lists of receivers and countries, next to the program -->
+    <None Include="kiwi_receivers.txt;../../cty.dat" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    <Using Include="KiwiSdrSkimmer.KiwiConstants" Static="true" />
+    <InternalsVisibleTo Include="Express8Net.Tests" />
+  </ItemGroup>
+</Project>

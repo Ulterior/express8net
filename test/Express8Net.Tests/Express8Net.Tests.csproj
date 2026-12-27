@@ -9,6 +9,7 @@
     <ProjectReference Include="../../src/Express8Net/Express8Net.csproj" />
     <ProjectReference Include="../../src/Decode/express8net-decode.csproj" />
     <ProjectReference Include="../../src/Encode/express8net-encode.csproj" />
+    <ProjectReference Include="../../examples/kiwi-sdr-skimmer/kiwi-sdr-skimmer.csproj" />
     <Content Include="recordings/*;expected/*" CopyToOutputDirectory="PreserveNewest" />
     <Using Include="Xunit" />
   </ItemGroup>
