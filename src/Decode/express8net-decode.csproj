@@ -1,3 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <Import Project="../Programs.props" />
+  <ItemGroup>
+    <!-- the country list, next to the program -->
+    <None Include="../../cty.dat" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+  </ItemGroup>
 </Project>

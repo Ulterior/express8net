@@ -229,7 +229,10 @@ internal sealed unsafe class Tracker
     /// <param name="ampI">Imaginary part.</param>
     /// <param name="tones">Those of the message, if one is known. The noise is then measured on all the others, for each tone by
     /// itself.</param>
-    public void Prepare(float* power, float* ampR, float* ampI, byte[]? tones = null)
+    /// <param name="uneven">The noise of each tone relative to the mean, if other stations may be in the way.</param>
+    /// <param name="hit">A small share of the tones may have far more noise than usual, from other stations. A tone much stronger
+    /// than the signal can be then says little, instead of being strong evidence.</param>
+    public void Prepare(float* power, float* ampR, float* ampI, byte[]? tones = null, float[]? uneven = null, bool hit = false)
     {
         Measure(power);
         float* noises = stackalloc float[Tones];
@@ -240,6 +243,9 @@ internal sealed unsafe class Tracker
             run.Ready = false;
         }
         if (tones is not null) MeasureAround(power, tones, noises);
+        else if (uneven is not null) for (int t = 0; t < Tones; t++) noises[t] *= uneven[t];
+        float* less = stackalloc float[Tones];                // log of the likelihood of noise alone, against the usual noise
+        new Span<float>(less, Tones).Clear();
         float root = MathF.Sqrt(_signal);
         for (int k = 0; k < Symbols; k++)
         {
@@ -255,12 +261,17 @@ internal sealed unsafe class Tracker
             if (tones is null) more = Pulse(p);
             else if ((Simd.Sum(v/n) - p[tones[k]]/noises[tones[k]])/(Tones - 1) is var r && r >= TrackPulse) more = r;
             n *= Simd.All(more);
-            Vector256<float> size = Vector256.Sqrt(v);
+            if (hit)
+            {
+                Vector256<float> x = v/n*Simd.All(1 - 1/TrackHitNoise), alone = Exp(-x);
+                for (int t = 0; t < Tones; t++) less[t] = -x[t] - (float)Ln((1 - TrackHit)*alone[t] + TrackHit/TrackHitNoise);
+            }
+            Vector256<float> size = Vector256.Sqrt(v), extra = Simd.Load(less);
             float top = float.NegativeInfinity;
             for (int l = 0; l < Sets; l++)
             {
                 float a = root*_amplitudes[l];
-                top = MathF.Max(top, Simd.Largest((Simd.All(2*a)*size - Simd.All(a*a))/n));
+                top = MathF.Max(top, Simd.Largest((Simd.All(2*a)*size - Simd.All(a*a))/n + extra));
                 if (l == 0) (_topSteady[k], top) = (top, float.NegativeInfinity);
             }
             _topFading[k] = top;
@@ -270,7 +281,7 @@ internal sealed unsafe class Tracker
                 for (int b = 0; b < Tones; b++)
                 {
                     float noise = n[_gray[b]], slope = 2*a/noise;
-                    Vector256<float> z = Simd.All(-a*a/noise - most);
+                    Vector256<float> z = Simd.All(-a*a/noise - most + less[_gray[b]]);
                     Vector256<float> x = Simd.All(slope*ampR[k*Tones + b])*_cos + Simd.All(slope*ampI[k*Tones + b])*_sin;
                     float* to = like + b*ToneRow + l*Phases;
                     Exp(z + x).Store(to);

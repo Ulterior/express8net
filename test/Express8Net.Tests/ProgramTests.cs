@@ -2,6 +2,7 @@
 using System.Diagnostics;
 using System.Buffers.Binary;
 using System.IO.Compression;
+using System.Text.Json;
 
 namespace Express8Net.Tests;
 
@@ -83,6 +84,33 @@ public sealed class ProgramTests : IDisposable
         var pixels = new MemoryStream();
         zip.CopyTo(pixels);
         Assert.Equal((width + 1)*height, pixels.Length);
+    }
+
+    [Fact]
+    public void JsonAndCountries()
+    {
+        string recording = Path.Combine(AppContext.BaseDirectory, "recordings", "240822_182015.wav");
+        string[] Lines(params string[] options) => Run("decode", [recording, "2", "--extra-deep", .. options]).Output.ReplaceLineEndings("\n").Trim().Split('\n');
+        string[] plain = Lines(), countries = Lines("--cty.dat"), json = Lines("--json"), full = Lines("--json", "--cty.dat");
+        Assert.Matches(@", 8, <\.\.\.> OM8GT KN08, [\d.]+, -8\*, 1\.0, 481\.2, 0, [\d.]+$", plain[^1]);
+        Assert.Equal(["country", "European Russia", "England", "European Russia", "Denmark", "European Russia", "European Russia", "Austria", "European Russia", "Slovak Republic"],
+            countries.Select(line => line.Split(", ")[^1]));
+        Assert.Equal(plain, countries.Select(line => line[..line.LastIndexOf(", ", StringComparison.Ordinal)]));
+        for (int i = 0; i < json.Length; i++)
+        {
+            using JsonDocument one = JsonDocument.Parse(json[i]);
+            JsonElement m = one.RootElement;
+            string[] row = plain[i + 1].Split(", ");
+            Assert.Equal((row[0], row[1], row[2], row[4]), (m.GetProperty("file").GetString(), m.GetProperty("index").GetRawText(), m.GetProperty("message").GetString(),
+                m.GetProperty("snr").GetRawText() + (m.GetProperty("extra_deep").GetBoolean() ? "*" : "")));
+        }
+        Assert.Equal((9, 9), (json.Length, full.Length));
+        Assert.EndsWith("""
+            "extra_deep": false, "caller": {"callsign": "G0FHM", "country": "England", "prefix": "G", "continent": "EU", "cq_zone": 14, "itu_zone": 27, "latitude": 52.77, "longitude": -1.47, "utc_offset": 0, "wae_only": false}}
+            """, full[1]);
+        Assert.Equal(1, Run("decode", [recording, "--cty.dat=" + At("missing.dat")]).Code);
+        File.WriteAllBytes(At("silent.wav"), WavFile.Create(12000, [new float[180000]]));
+        Assert.Equal((0, ""), Run("decode", [At("silent.wav"), "2", "--json"]));
     }
 
     [Fact]

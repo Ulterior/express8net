@@ -79,7 +79,7 @@ internal static class Constants
     public const int FilterLen = 4000;                        // length of the low-pass filter
     public const int SubBlock = 16;                           // its output is computed every 16th sample
     public const int SubBlocks = SignalSamples/SubBlock;
-    public const int FilterBlocks = FilterLen/SubBlock;
+    public const int FilterLenLong = 9600;                    // the same in the last stage of ExtraDeep
     public const int PhaseBlock = 32;                         // samples per phase block
     public const int Trials = 3;                              // start times compared by the refinement
     public const int TrialStep = 90;                          // samples between them
@@ -98,7 +98,7 @@ internal static class Constants
     public const int PassesFast = 2;                          // passes per stage at depth 1 ...
     public const int PassesFull = 3;                          //   ... and at depths 2 and 3
     public const int TriedTracker = 8;                        // added to the depth for failed candidates that were tried with the tracker
-    public const int MaxPasses = 10;                          // searches per recording
+    public const int MaxPasses = 12;                          // searches per recording
 
     // band searched, Hz
     public const int BandLow = 200;
@@ -218,6 +218,12 @@ internal static class Constants
     public const float TrackPulse = 2.2f;                     // a symbol with this many times the usual noise was hit by a pulse
     public const float TrackWeakTones = 6.4f;                 // mean noise of the tones but the strongest, in units of one tone
     public const float TrackToneNoiseMin = 0.8f;              // least noise of one tone, relative to the mean
+    // A signal that does not decode is tried again as if other stations were in the way: with some tones that are hit by
+    // them, then with other noise in each tone.
+    public const float TrackHit = 0.05f;                      // share of the tones that are hit ...
+    public const float TrackHitNoise = 5f;                    //   ... and their noise, relative to the usual
+    public const float TrackCalm = 0.7f;                      // the noise of a tone is the mean of this share of its powers, the weakest ...
+    public const float TrackUnevenMin = 0.3f;                 //   ... but at least this, relative to the mean of the tones
     // what a candidate has to reach: log of its probability against noise alone
     public const float TrackQuick = 15f;                      // in the quick test
     public const float TrackOne = 12f;                        // with the first model
@@ -226,6 +232,7 @@ internal static class Constants
     // is exact: this much, and this share of the evidence for a signal.
     public const int TrackCheckErrors = 24;
     public const float TrackCheckSlack = 10f;
+    public const float TrackCheckSlackText = 5f;              // the same for a free text or telemetry, but not with the tracker
     public const float TrackCheckShare = 0.01f;
 
     // a-priori decoding: the types of known message
@@ -445,6 +452,18 @@ internal static class Constants
     // ==== 7  command line, files and exit codes ==================================
 
     public const string StdStream = "-";                      // standard input or output
+    // cty.dat, see Countries.cs
+    public const int CtyFields = 8;                           // that end with a colon, before the prefixes of a country
+    public const string CtyMarks = "([<{~";                   // begin what differs from the country, behind a prefix
+    public const int CtyCallMin = 3;                          // length of a callsign
+    public const int CtyCallMax = 15;
+    public const string CtyDigits = "0123456789";
+    public const string CtyLetters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    public const string CtyNoPrefixLetters = CtyDigits + "AMPQR";       // after a slash alone: says nothing about the country ...
+    public static readonly string[] CtyNoPrefix = ["FD", "FF", "AM", "MM", "LH", "LT", "LGT"];     //   ... nor do these, nor QRP
+    public const string CtyGuantanamo = "KG4";
+    public const string CtyGuantanamoOthers = "K";
+
     public const string OptShort = "-";                       // before the letter of an option
     public const string OptLong = "--";                       // before the name of an option; alone it ends the options
     public const string ValueNumber = "N";                    // kinds of option value, as the help shows them
@@ -456,12 +475,18 @@ internal static class Constants
     public const string OptPng = "--png";
     public const string OptPngFile = "--png=";
     public const string OptExtraDeep = "--extra-deep";
+    public const string OptJson = "--json";
+    public const string OptCty = "--cty.dat";                 // add the country of the caller, ...
+    public const string OptCtyFile = "--cty.dat=";            //   ... from another file
+    public const string CtyFile = "cty.dat";                  // next to the program
     public const string OptRefineFix = "--refine-fix";        // for command lines made for earlier versions
     public const string OptThreads = "--threads";
     public const string OptThreadsValue = "--threads=";
     public const string ExtWav = ".wav";
     public const string ExtPng = ".png";
-    public const string CsvHeader = "filename, index, message, sync, SNR, dr, freq, nap, qual\n";
+    public const string CsvHeader = "filename, index, message, sync, SNR, dr, freq, nap, qual";
+    public const string CsvCountry = ", country";             // with --cty.dat, the last column
+    public const string ExtraDeepMark = "*";                  // after the SNR of a message that only --extra-deep finds
     public const string EnvSpectrogram = "FT8_SPECTROGRAM";
     public const string EnvSpecFmin = "FT8_SPEC_FMIN";
     public const string EnvSpecFmax = "FT8_SPEC_FMAX";

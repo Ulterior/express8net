@@ -31,7 +31,7 @@ public class DecoderTests
             {
                 double Value(int column) => double.Parse(rows[i][column], CultureInfo.InvariantCulture);
                 Ft8Message m = found[i];
-                Assert.Equal(Value(4), m.Snr);
+                Assert.Equal(rows[i][4], $"{m.Snr}{(m.ExtraDeep ? "*" : "")}");
                 Assert.Equal(Value(7), m.AprioriType);
                 Assert.InRange(m.Sync - Value(3), -0.0551, 0.0551);  // printed with one or two decimals, and rounded differently on the way
                 Assert.InRange(m.TimeOffset - Value(5), -0.0501, 0.0501);

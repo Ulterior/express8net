@@ -5,7 +5,11 @@ using System.Runtime.Intrinsics;
 namespace Express8Net;
 
 /// <summary>A decoded signal. Time: start in s from the beginning of the recording.</summary>
-internal sealed record Signal(byte[] Bits, byte[] Tones, float Freq, float Time, float Snr, float Sync, int Errors, float Distance, int Ap);
+internal sealed record Signal(byte[] Bits, byte[] Tones, float Freq, float Time, float Snr, float Sync, int Errors, float Distance, int Ap)
+{
+    /// <summary>The refined start in the recording, if it was measured, see Subtractor.Remove.</summary>
+    public int? Start { get; set; }
+}
 
 /// <summary>A message that is partly known. Known: 1 for each known bit of the codeword.</summary>
 internal sealed record Apriori(int Type, byte[] Bits, byte[] Known);
@@ -99,11 +103,12 @@ internal sealed unsafe class CandidateDecoder
         }
         // the tracker has told that there is a signal; without it, enough sync symbols have to be right
         if (context.Depth == DepthFast || (extraDeep ? order.Length == 0 : good < SyncSecondTry)) return null;
+        if (extraDeep && TryWithInterference(candidate, freq, start, good, noise, tries, context) is { } found) return found;
         return SecondTry(candidate, freq, start, noise, tries, context);
     }
 
     /// <summary>The error correction has found a codeword, in _word: is it a message? Returns the signal, or null. What only
-    /// depth 3 or a second try finds is checked more strictly.</summary>
+    /// depth 3 or a second try finds is checked more strictly. So is a free text, because any random bits are one.</summary>
     /// <param name="candidate">What is being decoded.</param>
     /// <param name="freq">Its frequency.</param>
     /// <param name="start">Its first sample.</param>
@@ -123,11 +128,55 @@ internal sealed unsafe class CandidateDecoder
         byte[] bits = _word.Span[..MsgBits].ToArray();
         if (MessageText.Unpack(bits, context.Calls, learn: false) is null) return null;
         byte[] tones = LdpcCode.Tones(bits);
-        bool strict = context.ExtraDeep || second || context.Depth == DepthDeep;
-        if (strict && errors > TrackCheckErrors && !IsBelievable(tones, apriori?.Known)) return null;
+        if (errors > TrackCheckErrors)
+        {
+            bool freeText = MessageText.TypeOf(bits) is (I3N3, N3FreeText or N3Telemetry), strict = freeText || context.ExtraDeep || second || context.Depth == DepthDeep;
+            if (strict && !IsBelievable(tones, apriori?.Known, freeText && !context.ExtraDeep ? TrackCheckSlackText : TrackCheckSlack)) return null;
+        }
         float snr = SnrOf(tones, noise);
         tooWeak = good <= SyncWeak && snr < SnrMin;
         return tooWeak ? null : new(bits, tones, freq, (start - 1)*Step, MathF.Max(snr, SnrMin), candidate.Sync, errors, distance, apriori?.Type ?? 0);
+    }
+
+    /// <summary>Noise of each tone relative to the mean, from the weakest of its powers: the signal is in it only now and
+    /// then.</summary>
+    private float[] UnevenNoise()
+    {
+        var uneven = new float[Tones];
+        Span<double> calm = stackalloc double[Tones];
+        Span<float> powers = stackalloc float[Symbols];
+        double mean = 0;
+        for (int t = 0; t < Tones; t++)
+        {
+            int n = 0;
+            for (int k = 0; k < Symbols; k++)
+            {
+                float* p = _power.At + k*Tones;
+                bool inside = p[0] + p[1] != 0;               // of the recording
+                if (inside && !(k%CostasStep is var c && c < CostasLen && Costas[c] == t)) powers[n++] = p[t];
+            }
+            powers[..n].Sort();
+            int few = (int)(TrackCalm*n);
+            for (int i = 0; i < few; i++) calm[t] += powers[i];
+            if (few > 0) calm[t] /= few;
+            mean += calm[t]/Tones;
+        }
+        for (int t = 0; t < Tones; t++) uneven[t] = mean > 0 ? MathF.Max((float)(calm[t]/mean), TrackUnevenMin) : 1;
+        return uneven;
+    }
+
+    /// <summary>A signal is there, but it did not decode. Try again as if other stations were in the way: first with single tones
+    /// that are hit by them, then with different noise in each tone. Returns the signal, or null.</summary>
+    private Signal? TryWithInterference(in Candidate candidate, float freq, int start, int good, float noise, int tries, PassContext context)
+    {
+        _known.Span.Clear();
+        foreach (float[]? uneven in (float[]?[])[null, UnevenNoise()])
+        {
+            _tracker!.Prepare(_power.At, _ampR.At, _ampI.At, null, uneven, hit: uneven is null);
+            if (_tracker.Track(null, null, _tracked.At) < TrackAll || !DecodeTracked(tries, out int errors, out float distance)) continue;
+            if (Accept(candidate, freq, start, good, errors, distance, null, second: true, noise, context, out _) is { } signal) return signal;
+        }
+        return null;
     }
 
     /// <summary>A signal is there, but it did not decode. The best time and frequency for the sync symbols is not always the best
@@ -436,15 +485,16 @@ internal sealed unsafe class CandidateDecoder
 
     /// <summary>Is this message a much better explanation of the recording than a random one? The error correction finds some
     /// codeword near any soft bits if it searches long enough. Among 2^77 messages one is by chance better than the
-    /// average by a factor of 2^77, so a real one has to be better than that; by less if some bits were known.</summary>
-    private bool IsBelievable(byte[] tones, byte[]? known)
+    /// average by a factor of 2^77, so a real one has to be better than that; by less if some bits were known. slack:
+    /// a real one between strong neighbours can miss that by a little.</summary>
+    private bool IsBelievable(byte[] tones, byte[]? known, float slack)
     {
         int unknown = MsgBits - (known?.AsSpan(0, MsgBits).Count((byte)1) ?? 0);
         _tracker ??= new();
         _tracker.Prepare(_power.At, _ampR.At, _ampI.At, tones);
         float message = _tracker.Track(tones, null, null), any = _tracker.Track(null, null, null);
         _tracker.Prepare(_power.At, _ampR.At, _ampI.At);      // as it was
-        return message - any - (float)Ln2*unknown >= -TrackCheckSlack - TrackCheckShare*any;
+        return message - any - (float)Ln2*unknown >= -slack - TrackCheckShare*any;
     }
 
     /// <summary>The soft bits with the known ones made certain.</summary>

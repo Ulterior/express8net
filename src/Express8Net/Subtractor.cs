@@ -46,10 +46,13 @@ internal static class Gfsk
 ///
 /// The filter passes a few Hz, so its output is computed at every 16th sample, with straight lines between. With
 /// cos^2(pi j/N) = 1/2 + 1/2 cos(2 pi j/N) it is a combination of three window sums (of y, y cos and y sin, y = x c*),
-/// and each comes from sums over blocks of 16 samples as the difference of two running totals.</summary>
+/// and each comes from sums over blocks of 16 samples as the difference of two running totals.
+///
+/// The last stage of ExtraDeep uses a longer window. It follows a changing amplitude less well, but leaves alone what a
+/// second station only a few Hz away adds to it.</summary>
 internal sealed unsafe class Subtractor(Workers workers)
 {
-    private const int Sums = 8, SymbolBlocks = SymbolSamples/SubBlock, Half = FilterBlocks/2, Ring = FilterBlocks + 1;
+    private const int Sums = 8, SymbolBlocks = SymbolSamples/SubBlock;
     private const int Tasks = (Symbols + SymbolTask - 1)/SymbolTask, PhaseBlocks = SymbolSamples/PhaseBlock;
 
     // ---- tables ----------------------------------------------------------------------------
@@ -59,10 +62,40 @@ internal sealed unsafe class Subtractor(Workers workers)
     private static readonly double[,] _phaseAt = new double[PulseSymbols, PhaseBlocks + 1];
     private static readonly Memory<float> _phaseIn = new(PulseSymbols*SymbolSamples);
     private static readonly float[] _ramp = new float[SymbolSamples/RampFraction];
-    private static readonly Memory<float> _blockCos = new(SubBlock), _blockSin = new(SubBlock), _line = new(SubBlock), _count = new(PhaseBlock);
-    private static readonly double[] _turnCos = new double[FilterBlocks], _turnSin = new double[FilterBlocks];
-    // gain at the q-th block edge from the start and from the end, where part of the window hangs over it
-    private static readonly double[] _startGain = new double[Half + 1], _stopGain = new double[Half + 1];
+    private static readonly Memory<float> _line = new(SubBlock), _count = new(PhaseBlock);
+
+    /// <summary>A low-pass filter.</summary>
+    private sealed class Filter
+    {
+        public readonly int Length, Blocks;
+        // a turn over the window: within a block, and at each block
+        public readonly Memory<float> BlockCos = new(SubBlock), BlockSin = new(SubBlock);
+        public readonly double[] TurnCos, TurnSin;
+        // gain at the q-th block edge from the start and from the end, where part of the window hangs over it
+        public readonly double[] StartGain, StopGain;
+
+        public Filter(int length)
+        {
+            (Length, Blocks) = (length, length/SubBlock);
+            for (int i = 0; i < SubBlock; i++) (BlockSin.At[i], BlockCos.At[i]) = ((float)Math.Sin(TwoPi*i/length), (float)Math.Cos(TwoPi*i/length));
+            (TurnCos, TurnSin) = (new double[Blocks], new double[Blocks]);
+            for (int i = 0; i < Blocks; i++) (TurnSin[i], TurnCos[i]) = Math.SinCos(TwoPi*i/Blocks);
+            (StartGain, StopGain) = (Gains(0), Gains(1));
+        }
+
+        private double[] Gains(int last)
+        {
+            var gains = new double[Blocks/2 + 1];
+            double over = 0;
+            for (int q = Blocks/2, j = Length/2; q >= 0; q--)
+            {
+                for (; j >= q*SubBlock - last; j--) over += Math.Pow(Math.Cos(Math.PI*j/Length), 2);
+                gains[q] = 1/(1 - over/(Length/2));
+            }
+            return gains;
+        }
+    }
+    private static readonly Filter _normal = new(FilterLen), _long = new(FilterLenLong);
 
     static Subtractor()
     {
@@ -78,21 +111,8 @@ internal sealed unsafe class Subtractor(Workers workers)
             _phaseAt[part, PhaseBlocks] = sum;
         }
         for (int i = 0; i < _ramp.Length; i++) _ramp[i] = (float)((1 - Math.Cos(TwoPi*i/(2*_ramp.Length)))/2);
-        for (int i = 0; i < SubBlock; i++)
-        {
-            _blockCos.At[i] = (float)Math.Cos(TwoPi*i/FilterLen);
-            _blockSin.At[i] = (float)Math.Sin(TwoPi*i/FilterLen);
-            _line.At[i] = i/(float)SubBlock;
-        }
+        for (int i = 0; i < SubBlock; i++) _line.At[i] = i/(float)SubBlock;
         for (int i = 0; i < PhaseBlock; i++) _count.At[i] = i;
-        for (int i = 0; i < FilterBlocks; i++) (_turnSin[i], _turnCos[i]) = Math.SinCos(TwoPi*i/FilterBlocks);
-        static double Gain(int from)
-        {
-            double over = 0;
-            for (int j = from; j <= FilterLen/2; j++) over += Math.Pow(Math.Cos(Math.PI*j/FilterLen), 2);
-            return 1/(1 - over/(FilterLen/2));
-        }
-        for (int q = 0; q <= Half; q++) (_startGain[q], _stopGain[q]) = (Gain(q*SubBlock), Gain(q*SubBlock - 1));
     }
 
     // ---- working memory --------------------------------------------------------------------
@@ -101,7 +121,7 @@ internal sealed unsafe class Subtractor(Workers workers)
     private sealed class Estimate
     {
         public readonly Memory<float> Sums = new(SubBlocks*Subtractor.Sums), Re = new(SubBlocks + 1), Im = new(SubBlocks + 1);
-        public readonly double[] Ring = new double[Subtractor.Ring*6];
+        public readonly double[] Ring = new double[(FilterLenLong/SubBlock + 1)*6];
         public Memory<float>? Rest, Z;                        // for the refinement of the start time
     }
 
@@ -116,8 +136,12 @@ internal sealed unsafe class Subtractor(Workers workers)
     /// <param name="signal">What to remove.</param>
     /// <param name="refine">First find the start time that leaves the least power.</param>
     /// <param name="fix">See <see cref="PowerLeft"/>.</param>
-    public void Remove(float* audio, Signal signal, bool refine = false, bool fix = false)
+    /// <param name="known">The start time if it is known already, as this method returned it.</param>
+    /// <param name="longer">Use the longer filter.</param>
+    /// <returns>The first sample of the signal, or null if no start time was found.</returns>
+    public int? Remove(float* audio, Signal signal, bool refine = false, bool fix = false, int? known = null, bool longer = false)
     {
+        Filter filter = longer ? _long : _normal;
         byte[] tones = signal.Tones;
         double speed = TwoPi*signal.Freq/SampleRate, phase = 0;
         var phases = new double[Symbols];
@@ -129,11 +153,11 @@ internal sealed unsafe class Subtractor(Workers workers)
             phase %= TwoPi;
         }
         int StartAt(int shift) => (int)(signal.Time*SampleRate + 1f + shift) - 1;
-        int start = StartAt(0);
+        int start = known ?? StartAt(0);
         float* at = audio + start;
-        if (!refine)
+        if (!refine || known is not null)
         {
-            ForSymbols(s => { MakePhasor(s, phases[s], speed, tones); SumSymbol(at, s, _signal); });
+            ForSymbols(s => { MakePhasor(s, phases[s], speed, tones); SumSymbol(at, s, filter, _signal); });
         }
         else
         {
@@ -142,14 +166,15 @@ internal sealed unsafe class Subtractor(Workers workers)
             workers.Run(Trials, t => power[t] = PowerLeft(audio, StartAt((t - 1)*TrialStep), signal.Freq, fix, _trials[t]));
             // the lowest point of a parabola through the three
             float slope = (power[2] - power[0])/2, bend = (power[2] + power[0] - 2*power[1])/2, shift = -slope/(2*bend);
-            if (!(MathF.Abs(shift) <= 1)) return;
+            if (!(MathF.Abs(shift) <= 1)) return null;
             start = StartAt((int)MathF.Round(TrialStep*shift, MidpointRounding.AwayFromZero));
             at = audio + start;
             float* moved = at;
-            ForSymbols(s => SumSymbol(moved, s, _signal));
+            ForSymbols(s => SumSymbol(moved, s, filter, _signal));
         }
-        Amplitude(_signal);
+        Amplitude(filter, _signal);
         ForSymbols(s => RemoveSymbol(audio, start, s, _signal, audio + start));
+        return start;
     }
 
     private void ForSymbols(Action<int> action) => workers.Run(Tasks, t =>
@@ -205,11 +230,12 @@ internal sealed unsafe class Subtractor(Workers workers)
     // ---- the filter ------------------------------------------------------------------------
 
     /// <summary>For each block of 16 samples of y = x c*, with x from at on: the sums of y, y cos and y sin.</summary>
-    private void SumSymbol(float* at, int s, Estimate estimate)
+    private void SumSymbol(float* at, int s, Filter filter, Estimate estimate)
     {
         float* x = at + s*SymbolSamples, re = _re.At + s*SymbolSamples, im = _im.At + s*SymbolSamples;
         float* sums = estimate.Sums.At + s*SymbolBlocks*Sums;
-        Vector256<float> c0 = Simd.Load(_blockCos.At), c1 = Simd.Load(_blockCos.At + Lanes), s0 = Simd.Load(_blockSin.At), s1 = Simd.Load(_blockSin.At + Lanes);
+        Vector256<float> c0 = Simd.Load(filter.BlockCos.At), c1 = Simd.Load(filter.BlockCos.At + Lanes);
+        Vector256<float> s0 = Simd.Load(filter.BlockSin.At), s1 = Simd.Load(filter.BlockSin.At + Lanes);
         for (int i = 0; i < SymbolSamples; i += SubBlock, sums += Sums)
         {
             Vector256<float> x0 = Simd.Load(x + i), x1 = Simd.Load(x + i + Lanes);
@@ -225,45 +251,48 @@ internal sealed unsafe class Subtractor(Workers workers)
     }
 
     /// <summary>The amplitude of the signal at the edges of the blocks.</summary>
-    private static void Amplitude(Estimate estimate)
+    private static void Amplitude(Filter filter, Estimate estimate)
     {
+        int blocks = filter.Blocks, half = blocks/2, rows = blocks + 1;
+        double[] turnCos = filter.TurnCos, turnSin = filter.TurnSin, startGain = filter.StartGain, stopGain = filter.StopGain;
         float* sums = estimate.Sums.At, re = estimate.Re.At, im = estimate.Im.At;
-        fixed (double* ring = estimate.Ring)                  // the running totals at the last 251 edges
+        fixed (double* ring = estimate.Ring)                  // the running totals at the last edges
         {
             Vector256<double> turned = default;               // sum y cos, sum y sin
             Vector128<double> plain = default;                // sum y
-            int slot = 0;
-            for (int edge = 0; edge <= SubBlocks + Half; edge++)
+            int slot = 0, into = 0, turn = 0;                 // edge modulo rows and blocks, q modulo blocks
+            for (int edge = 0; edge <= SubBlocks + half; edge++)
             {
                 turned.Store(ring + 6*slot);
                 plain.Store(ring + 6*slot + 4);
-                int q = edge - Half;                          // its window covers the blocks q - Half ... q + Half - 1
+                int q = edge - half;                          // its window covers the blocks q - half ... q + half - 1
                 if (q >= 0)
                 {
                     Vector256<double> t = turned;
                     Vector128<double> p = plain;
-                    if (q >= Half)
+                    if (q >= half)
                     {
-                        double* old = ring + 6*(slot + 1 == Ring ? 0 : slot + 1);
+                        double* old = ring + 6*(slot + 1 == rows ? 0 : slot + 1);
                         t -= Vector256.Load(old);
                         p -= Vector128.Load(old + 4);
                     }
-                    double gain = 0.5/(FilterLen/2);
-                    if (q <= Half) gain *= _startGain[q];
-                    if (SubBlocks - q <= Half) gain *= _stopGain[SubBlocks - q];
-                    int turn = q%FilterBlocks;
-                    p = (p + t.GetLower()*_turnCos[turn] + t.GetUpper()*_turnSin[turn])*gain;
+                    double gain = 0.5/(filter.Length/2);
+                    if (q <= half) gain *= startGain[q];
+                    if (SubBlocks - q <= half) gain *= stopGain[SubBlocks - q];
+                    p = (p + t.GetLower()*turnCos[turn] + t.GetUpper()*turnSin[turn])*gain;
                     re[q] = (float)p[0];
                     im[q] = (float)p[1];
+                    if (++turn == blocks) turn = 0;
                 }
                 if (edge < SubBlocks)
                 {
                     float* b = sums + edge*Sums;
-                    double c = _turnCos[edge%FilterBlocks], s = _turnSin[edge%FilterBlocks];
+                    double c = turnCos[into], s = turnSin[into];
                     plain += Vector128.Create((double)b[0], b[1]);
                     turned += Vector256.Create((double)b[2], b[3], b[4], b[5])*c + Vector256.Create(-(double)b[4], -(double)b[5], b[2], b[3])*s;
                 }
-                if (++slot == Ring) slot = 0;
+                if (++slot == rows) slot = 0;
+                if (++into == blocks) into = 0;
             }
         }
     }
@@ -306,8 +335,8 @@ internal sealed unsafe class Subtractor(Workers workers)
     {
         int half = fix ? TrialFftFix : TrialFft;
         float* rest = (estimate.Rest ??= new(RestLength)).At, z = (estimate.Z ??= new(2*TrialFftFix)).At;
-        for (int s = 0; s < Symbols; s++) SumSymbol(audio + start, s, estimate);
-        Amplitude(estimate);
+        for (int s = 0; s < Symbols; s++) SumSymbol(audio + start, s, _normal, estimate);
+        Amplitude(_normal, estimate);
         // silence where the signal is outside the recording; after the signal it always is
         new Span<float>(rest, Math.Clamp(-start, 0, SignalSamples)).Clear();
         int end = Math.Clamp(SlotSamples - start, 0, SignalSamples);

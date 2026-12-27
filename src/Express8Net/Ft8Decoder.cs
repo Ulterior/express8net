@@ -62,7 +62,8 @@ public sealed record DecodeOptions
 /// <param name="Sync">Strength of the synchronisation tones relative to the noise.</param>
 /// <param name="Quality">Near 1 is a clean decode, near 0 or negative is marginal and more likely false.</param>
 /// <param name="AprioriType">Type of a-priori information used, 0 if none.</param>
-public sealed record Ft8Message(string Text, int Snr, float TimeOffset, float Frequency, float Sync, float Quality, int AprioriType);
+/// <param name="ExtraDeep">Only the extra deep steps found it.</param>
+public sealed record Ft8Message(string Text, int Snr, float TimeOffset, float Frequency, float Sync, float Quality, int AprioriType, bool ExtraDeep = false);
 
 /// <summary>How well each frequency matched the sync tones in the first search, for the curve in the spectrogram.</summary>
 /// <param name="Match">Strength relative to the noise, for each bin of 3.125 Hz.</param>
@@ -76,8 +77,9 @@ public sealed record SyncCurve(float[] Match, int FirstBin, float Threshold);
 /// Depth Normal has three stages, like WSJT-X while the audio is coming in: decode; subtract those signals from fresh
 /// audio; decode what is left. Each decoding stage makes up to 3 passes of search, decode every candidate, subtract the
 /// signals found. For everything beyond depth Normal one more stage follows: all signals found so far are taken out of fresh
-/// audio, with the corrected time refinement, and depth Deep or the channel tracker (ExtraDeep) looks at what is left. It
-/// only adds messages, so nothing that depth Normal decodes can be lost.
+/// audio, with the corrected time refinement, and depth Deep or the channel tracker (ExtraDeep) looks at what is left. With
+/// the tracker it then runs once more, with a longer filter for the subtraction, which leaves more of the stations that are
+/// almost on top of another one. These stages only add messages, so nothing that depth Normal decodes can be lost.
 ///
 /// All candidates of a pass see the same audio, so they are decoded in parallel. Their results are then used in the order
 /// of the candidates, so the messages do not depend on the number of threads.
@@ -182,6 +184,7 @@ public sealed unsafe class Ft8Decoder
             Passes(PassesFull, SyncminEarly, null, 0);
             FullStage();
             if (_options.ExtraDeep || _options.Depth == DecodeDepth.Deep || _options.RefineFix) OneMoreStage();
+            if (_options.ExtraDeep) OneMoreStage(longer: true);
         }
         GC.KeepAlive(this);                                   // it owns the memory behind the pointers
         return [.. _messages];
@@ -203,12 +206,12 @@ public sealed unsafe class Ft8Decoder
         Passes(PassesFull, SyncminNormal, _apriori, early);
     }
 
-    /// <summary>What goes beyond depth 2, on what is left of the recording.</summary>
-    private void OneMoreStage()
+    /// <summary>What goes beyond depth 2, on what is left of the recording. longer: with the longer filter</summary>
+    private void OneMoreStage(bool longer = false)
     {
         _received.Span.CopyTo(_audio.Span);
-        foreach (Signal signal in _signals) _subtractor.Remove(_audio.At + LeadIn, signal, true, true);
-        Passes(PassesFull, _options.ExtraDeep ? SyncminTrack : _options.Depth == DecodeDepth.Deep ? SyncminDeep : SyncminNormal, _apriori, 0, beyond: true);
+        foreach (Signal signal in _signals) signal.Start = _subtractor.Remove(_audio.At + LeadIn, signal, true, true, signal.Start, longer);
+        Passes(PassesFull, _options.ExtraDeep ? SyncminTrack : _options.Depth == DecodeDepth.Deep ? SyncminDeep : SyncminNormal, _apriori, 0, beyond: true, longer);
     }
 
     /// <summary>Decodes and subtracts the signals in the audio.</summary>
@@ -216,8 +219,9 @@ public sealed unsafe class Ft8Decoder
     /// <param name="threshold">Least strength of a candidate.</param>
     /// <param name="apriori">What is known about messages.</param>
     /// <param name="known">How many of the signals were already known at the start.</param>
-    /// <param name="beyond">Is this the stage that goes beyond depth 2?</param>
-    private void Passes(int count, float threshold, List<Apriori>? apriori, int known, bool beyond = false)
+    /// <param name="beyond">Is this a stage that goes beyond depth 2?</param>
+    /// <param name="longer">Subtract with the longer filter.</param>
+    private void Passes(int count, float threshold, List<Apriori>? apriori, int known, bool beyond = false, bool longer = false)
     {
         bool extraDeep = beyond && _options.ExtraDeep;
         int full = beyond ? (int)_options.Depth : Math.Min((int)_options.Depth, DepthNormal);
@@ -252,7 +256,7 @@ public sealed unsafe class Ft8Decoder
                     continue;
                 }
                 Add(signal, beyond);
-                _subtractor.Remove(audio, signal);
+                _subtractor.Remove(audio, signal, longer: longer);
             }
         }
     }
@@ -274,6 +278,6 @@ public sealed unsafe class Ft8Decoder
         _signals.Add(signal);
         _texts.Add(text);
         _messages.Add(new(text, (int)MathF.Round(signal.Snr, MidpointRounding.AwayFromZero), signal.Time - NominalStart, signal.Freq, signal.Sync,
-            1 - (signal.Errors + signal.Distance)/QualScale, signal.Ap));
+            1 - (signal.Errors + signal.Distance)/QualScale, signal.Ap, beyond && _options.ExtraDeep));
     }
 }
