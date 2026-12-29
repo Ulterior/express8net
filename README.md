@@ -55,8 +55,8 @@ help the main thread.
 
 All find the same messages: 430 at depth 2 and 447 at depth 3.
 
-With `--extra-deep` express8c and express8js find 491 at depth 2 and 503 at depth 3 since version 1.6.0. The others find 490 at depth 2, and at depth 3
-express8rust 502, express8net and express8java 501:
+With `--extra-deep` express8c, express8js and express8rust find 491 at depth 2 and 503 at depth 3 since version 1.6.0, express8net and express8java 490
+and 501:
 
 | Project | Depth 2 ST | Depth 3 ST | Depth 2 MT4 | Depth 3 MT4 |
 |---|---|---|---|---|
@@ -64,7 +64,7 @@ express8rust 502, express8net and express8java 501:
 | [express8js](https://github.com/Ulterior/express8js) (JavaScript, Node.js 22) | 820 ms | 1255 ms | 640 ms | 915 ms |
 | [express8net](https://github.com/Ulterior/express8net) (C#, .NET 10) | 313 ms | 458 ms | 176 ms | 253 ms |
 | [express8java](https://github.com/Ulterior/express8java) (Java 21) | 577 ms | 914 ms | 319 ms | 476 ms |
-| [express8rust](https://github.com/Ulterior/express8rust) (Rust) | 143 ms | 251 ms | 86 ms | 146 ms |
+| [express8rust](https://github.com/Ulterior/express8rust) (Rust) | 160 ms | 254 ms | 94 ms | 146 ms |
 
 It is a translation of [express8c](https://github.com/Ulterior/express8c), the C version. On the 54 test
 recordings, both find exactly the same messages at every depth. There is also a version in
