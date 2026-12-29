@@ -9,8 +9,9 @@ namespace Express8Net;
 internal static unsafe class Fft
 {
     public static readonly CfftpF Spectrum = new(SpecFft/2), Recording = new(BandFft/2), Candidate = new(DownFft);
-    private static readonly Lazy<CfftpF> _trial = new(() => new(TrialFft)), _trialFix = new(() => new(TrialFftFix));
-    public static CfftpF Trial(bool fix) => (fix ? _trialFix : _trial).Value;
+    private static readonly Lazy<CfftpF> _trial = new(() => new(TrialFft)), _zoom = new(() => new(ZoomFft));
+    public static CfftpF Trial => _trial.Value;
+    public static CfftpF Zoom => _zoom.Value;
 
     public static void Forward(CfftpF plan, float* z) => plan.Exec((CmplxF*)z, 1, true);
     public static void Backward(CfftpF plan, float* z) => plan.Exec((CmplxF*)z, 1, false);

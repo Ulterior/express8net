@@ -76,10 +76,16 @@ public sealed record SyncCurve(float[] Match, int FirstBin, float Threshold);
 /// <remarks>
 /// Depth Normal has three stages, like WSJT-X while the audio is coming in: decode; subtract those signals from fresh
 /// audio; decode what is left. Each decoding stage makes up to 3 passes of search, decode every candidate, subtract the
-/// signals found. For everything beyond depth Normal one more stage follows: all signals found so far are taken out of fresh
-/// audio, with the corrected time refinement, and depth Deep or the channel tracker (ExtraDeep) looks at what is left. With
-/// the tracker it then runs once more, with a longer filter for the subtraction, which leaves more of the stations that are
-/// almost on top of another one. These stages only add messages, so nothing that depth Normal decodes can be lost.
+/// signals found. For everything beyond depth Normal more stages follow: all signals found so far are taken out of fresh
+/// audio, with the corrected time refinement, and then what is left is decoded. ExtraDeep has one with the channel tracker, and
+/// then one more with a longer filter for the subtraction, which leaves more of the stations that are almost on top of another
+/// one. Depth Deep has one with its own methods, after those. Before the last stage of ExtraDeep the amplitudes of all stations
+/// that overlap are found together, and the tracker looks once more. These stages only add messages, so nothing that depth Normal
+/// decodes can be lost.
+///
+/// The methods that came last (single tones that are hit and different noise in each tone at once; and the noise level that also
+/// follows the edges of a receiver's filter) find more, but if their signals were subtracted at once, the older stages would see other
+/// audio, and miss some of what they find now. So these signals wait until the last stage, and nothing is lost.
 ///
 /// All candidates of a pass see the same audio, so they are decoded in parallel. Their results are then used in the order
 /// of the candidates, so the messages do not depend on the number of threads.
@@ -100,10 +106,22 @@ public sealed unsafe class Ft8Decoder
     private readonly List<Signal> _signals = [];              // what was found so far
     private readonly List<string> _texts = [];
     private readonly List<Ft8Message> _messages = [];
+    private int _refined;                                     // for how many of the signals a start has been looked for
+    private readonly List<(Signal Signal, string Text)> _extras = [];    // signals that only the methods that came last have found, see above
     private readonly HashSet<int> _mine = [];                 // which of them this stage knows
     private DecodeOptions _options = new();
     private List<Apriori>? _apriori;
     private int _low, _high;
+
+    private enum Stage
+    {
+        Normal,                                               // one of depth 1 or 2
+        Beyond,                                               // one more with the methods of depth 3, or with the corrected time refinement
+        Tracker,                                              // one more with the channel tracker, ...
+        TrackerLong,                                          //   ... after that with the longer filter for the subtraction, too, ...
+        Last                                                  //   ... and once more, after a cleaner subtraction of the stations that overlap
+    }
+    private static bool Tracks(Stage stage) => stage >= Stage.Tracker;
 
     /// <summary>Makes a decoder.</summary>
     /// <param name="threads">Number of threads to use, by default 4 or the number of processors if that is lower.</param>
@@ -175,6 +193,9 @@ public sealed unsafe class Ft8Decoder
         _signals.Clear();
         _texts.Clear();
         _messages.Clear();
+        _extras.Clear();
+        _refined = 0;
+        _band.Reuse = ReuseChange;
         _band.Reset();
         Sync = null;
         _received.Span.CopyTo(_audio.Span);
@@ -183,11 +204,33 @@ public sealed unsafe class Ft8Decoder
         {
             Passes(PassesFull, SyncminEarly, null, 0);
             FullStage();
-            if (_options.ExtraDeep || _options.Depth == DecodeDepth.Deep || _options.RefineFix) OneMoreStage();
-            if (_options.ExtraDeep) OneMoreStage(longer: true);
+            if (_options.ExtraDeep)
+            {
+                OneMoreStage(Stage.Tracker);
+                OneMoreStage(Stage.TrackerLong);
+            }
+            // the tracker misses a few messages that the methods of depth 3 find
+            if (_options.Depth == DecodeDepth.Deep || _options.RefineFix && !_options.ExtraDeep) OneMoreStage(Stage.Beyond);
+            if (_options.ExtraDeep) LastStage();
         }
         GC.KeepAlive(this);                                   // it owns the memory behind the pointers
-        return [.. _messages];
+        return Merged();
+    }
+
+    /// <summary>A callsign that was &lt;...&gt; at first can be known later in the slot, so a message can be there twice, with the
+    /// same bits but another text. Both are subtracted, because taking out what is left of the signal uncovers others. Here the
+    /// first one stays, with the newer text.</summary>
+    private Ft8Message[] Merged()
+    {
+        var merged = new List<(byte[] Bits, Ft8Message Message)>();
+        for (int i = 0; i < _messages.Count; i++)
+        {
+            byte[] bits = _signals[i].Bits;
+            int first = merged.FindIndex(m => m.Bits.AsSpan().SequenceEqual(bits));
+            if (first < 0) merged.Add((bits, _messages[i]));
+            else merged[first] = (bits, merged[first].Message with { Text = _messages[i].Text });
+        }
+        return [.. merged.Select(m => m.Message)];
     }
 
     /// <summary>Has the end of a signal arrived by the middle stage?</summary>
@@ -206,12 +249,34 @@ public sealed unsafe class Ft8Decoder
         Passes(PassesFull, SyncminNormal, _apriori, early);
     }
 
-    /// <summary>What goes beyond depth 2, on what is left of the recording. longer: with the longer filter</summary>
-    private void OneMoreStage(bool longer = false)
+    /// <summary>What goes beyond depth 2, on what is left of the recording.</summary>
+    private void OneMoreStage(Stage stage)
+    {
+        _band.Reuse = ReuseChangeDeep;
+        RemoveAll(stage == Stage.TrackerLong);
+        Passes(PassesFull, Tracks(stage) ? SyncminTrack : _options.Depth == DecodeDepth.Deep ? SyncminDeep : SyncminNormal, _apriori, 0, stage);
+    }
+
+    /// <summary>Takes all signals out of fresh audio, and finds the starts that are not known yet.</summary>
+    private void RemoveAll(bool longer)
     {
         _received.Span.CopyTo(_audio.Span);
         foreach (Signal signal in _signals) signal.Start = _subtractor.Remove(_audio.At + LeadIn, signal, true, true, signal.Start, longer);
-        Passes(PassesFull, _options.ExtraDeep ? SyncminTrack : _options.Depth == DecodeDepth.Deep ? SyncminDeep : SyncminNormal, _apriori, 0, beyond: true, longer);
+        _refined = _signals.Count;
+    }
+
+    /// <summary>The last stage of ExtraDeep.</summary>
+    private void LastStage()
+    {
+        foreach (var (signal, text) in _extras)               // now they take part, too
+        {
+            if (Find(signal, text, true) < 0 && _signals.Count < MaxDecodes) Keep(signal, text, true);
+        }
+        if (_refined < _signals.Count) RemoveAll(false);
+        _received.Span.CopyTo(_audio.Span);
+        _band.Reuse = ReuseChangeLast;
+        _subtractor.RemoveTogether(_audio.At + LeadIn, _signals);
+        Passes(PassesFull, SyncminTrack, _apriori, 0, Stage.Last);
     }
 
     /// <summary>Decodes and subtracts the signals in the audio.</summary>
@@ -219,12 +284,11 @@ public sealed unsafe class Ft8Decoder
     /// <param name="threshold">Least strength of a candidate.</param>
     /// <param name="apriori">What is known about messages.</param>
     /// <param name="known">How many of the signals were already known at the start.</param>
-    /// <param name="beyond">Is this a stage that goes beyond depth 2?</param>
-    /// <param name="longer">Subtract with the longer filter.</param>
-    private void Passes(int count, float threshold, List<Apriori>? apriori, int known, bool beyond = false, bool longer = false)
+    /// <param name="stage">See there.</param>
+    private void Passes(int count, float threshold, List<Apriori>? apriori, int known, Stage stage = Stage.Normal)
     {
-        bool extraDeep = beyond && _options.ExtraDeep;
-        int full = beyond ? (int)_options.Depth : Math.Min((int)_options.Depth, DepthNormal);
+        bool track = Tracks(stage), longer = stage == Stage.TrackerLong, lower = _options.ExtraDeep && stage != Stage.Normal;
+        int full = stage != Stage.Normal ? (int)_options.Depth : Math.Min((int)_options.Depth, DepthNormal);
         float* audio = _audio.At + LeadIn;
         _mine.Clear();
         for (int i = 0; i < known; i++) _mine.Add(i);
@@ -233,18 +297,21 @@ public sealed unsafe class Ft8Decoder
         {
             if (pass > 1 && _mine.Count == foundBefore) break;       // nothing new was subtracted
             if (pass > 1) foundBefore = _mine.Count;
-            int depth = pass == 1 && extraDeep ? DepthNormal : full, method = extraDeep ? TriedTracker + depth : depth;
+            int depth = pass == 1 && track ? DepthNormal : full, method = track ? TriedTracker + depth : depth;
             if (_search.Run(audio, _band, _low, _high, threshold, _options.QsoFrequency) is not { } candidates) return;
             if (Sync is null) { var (match, low) = _search.Curve; Sync = new(match, low, threshold); }
 
             candidates.RemoveAll(candidate => _band.WouldFail(candidate, method, apriori is not null));
-            var context = new PassContext(_band, depth, extraDeep, Callsigns, apriori, _options.QsoFrequency);
+            var context = new PassContext(_band, depth, track, Callsigns, apriori, _options.QsoFrequency);
             var results = new (Signal? Signal, Failure Failure)[candidates.Count];
             _workers.Run(candidates.Count, i =>
             {
                 Candidate candidate = candidates[i];
-                float level = _search.Noise[(int)MathF.Floor(candidate.Freq/SpecDf + 0.5f) - 1];
-                Signal? signal = CandidateDecoder.OfThread.Decode(candidate, MathF.Pow(DbPerBel, BelPerDb*(level - BaseRefDb)), context, out Failure failure);
+                float Level(float[] noise) => MathF.Pow(DbPerBel, BelPerDb*(noise[(int)MathF.Floor(candidate.Freq/SpecDf + 0.5f) - 1] - BaseRefDb));
+                float printed = Level(_search.Noise);
+                var noise = new Noise(printed, lower ? MathF.Min(printed, Level(_search.NoiseInParts)) : printed);
+                bool again = track && depth == DepthDeep && _band.WouldFail(candidate, TriedTracker + DepthNormal, apriori is not null);
+                Signal? signal = CandidateDecoder.OfThread.Decode(candidate, noise, again, context, out Failure failure);
                 results[i] = (signal, failure);
             });
             for (int i = 0; i < results.Length; i++)
@@ -255,29 +322,50 @@ public sealed unsafe class Ft8Decoder
                     if (failure != Failure.TryAgain) _band.RecordFailure(candidates[i], method, failure);
                     continue;
                 }
-                Add(signal, beyond);
-                _subtractor.Remove(audio, signal, longer: longer);
+                if (signal.Extra is not (Failure.None or Failure.TryAgain)) _band.RecordFailure(candidates[i], method, signal.Extra);
+                if (signal.Extra == Failure.None || stage == Stage.Last) _subtractor.Remove(audio, signal, longer: longer);
+                Add(signal, stage);
             }
         }
     }
 
+    /// <summary>The number of a message that is known already, or -1. bits: beyond depth 2 a &lt;...&gt; may read differently, so compare
+    /// the message bits too.</summary>
+    private int Find(Signal signal, string text, bool bits)
+    {
+        for (int i = 0; i < _signals.Count; i++) if (_texts[i] == text || bits && IsSame(_signals[i], signal)) return i;
+        return -1;
+    }
+
+    private static bool IsSame(Signal one, Signal other) => one.Bits.AsSpan().SequenceEqual(other.Bits);
+
     /// <summary>Keeps a decoded signal if its message is new.</summary>
-    private void Add(Signal signal, bool beyond)
+    private void Add(Signal signal, Stage stage)
     {
         string text = MessageText.Unpack(signal.Bits, Callsigns, true, _options.MyCall, _options.HisCall) ?? "";
-        // in the last stage a <...> may read differently, so compare the message bits too
-        int known = _texts.IndexOf(text);
-        if (known < 0 && beyond) known = _signals.FindIndex(s => s.Bits.AsSpan().SequenceEqual(signal.Bits));
-        if (known >= 0)
+        bool beyond = stage != Stage.Normal;
+        int known = Find(signal, text, beyond);
+        if (known >= 0 && beyond && IsSame(_signals[known], signal))      // it may know the callsign
         {
-            _mine.Add(known);
+            _texts[known] = text;
+            _messages[known] = _messages[known] with { Text = text };
+        }
+        if (signal.Extra != Failure.None && stage != Stage.Last)
+        {
+            if (known < 0 && !_extras.Exists(extra => IsSame(extra.Signal, signal))) _extras.Add((signal, text));
             return;
         }
-        if (_signals.Count >= MaxDecodes) return;
-        _mine.Add(_signals.Count);
+        if (known < 0 && _signals.Count >= MaxDecodes) return;
+        _mine.Add(known < 0 ? _signals.Count : known);
+        if (known < 0) Keep(signal, text, Tracks(stage));
+    }
+
+    /// <summary>A new signal, and what is reported about it.</summary>
+    private void Keep(Signal signal, string text, bool extraDeep)
+    {
         _signals.Add(signal);
         _texts.Add(text);
         _messages.Add(new(text, (int)MathF.Round(signal.Snr, MidpointRounding.AwayFromZero), signal.Time - NominalStart, signal.Freq, signal.Sync,
-            1 - (signal.Errors + signal.Distance)/QualScale, signal.Ap, beyond && _options.ExtraDeep));
+            1 - (signal.Errors + signal.Distance)/QualScale, signal.Ap, extraDeep));
     }
 }

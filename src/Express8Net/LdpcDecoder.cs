@@ -16,21 +16,71 @@ internal static unsafe class LdpcDecoder
     /// <param name="word">Gets the codeword, one byte per bit.</param>
     /// <param name="errors">Number of bits corrected.</param>
     /// <param name="distance">Their weight.</param>
-    /// <param name="learnt">Gets the soft bits of round BpLearnt, or null.</param>
-    public static bool Decode(float* soft, byte* known, int tries, byte* word, out int errors, out float distance, float* learnt = null)
+    public static bool Decode(float* soft, byte* known, int tries, byte* word, out int errors, out float distance) =>
+        Decode(soft, known, tries, word, out errors, out distance, null, float.NegativeInfinity, 0, out _, out _);
+
+    // the information in a soft bit, in bits, by its size: 1 if it is certain, 0 if it may be anything
+    private static readonly float[] _information = [.. Enumerable.Range(0, InformationSize + 1).Select(i =>
     {
+        double wrong = 1/(1 + Math.Exp(i/(double)InformationSteps));
+        return (float)(1 + wrong*Math.Log2(wrong) + (1 - wrong)*Math.Log2(1 - wrong));
+    })];
+
+    private static float Information(float* soft)
+    {
+        float sum = 0;
+        for (int i = 0; i < LdpcN; i++)
+        {
+            float at = MathF.Abs(soft[i])*InformationSteps;
+            if (at >= InformationSize) { sum += 1; continue; }
+            int k = (int)at;
+            sum += _information[k] + (at - k)*(_information[k + 1] - _information[k]);
+        }
+        return sum;
+    }
+
+    /// <summary>The same for the soft bits of the channel tracker. The ordered-statistics decoding takes most of the time, and is left out
+    /// if they promise less than <paramref name="least"/>. All but the first of its attempts need still more.</summary>
+    /// <param name="soft">See above, also for the next five.</param>
+    /// <param name="known"></param>
+    /// <param name="tries"></param>
+    /// <param name="word"></param>
+    /// <param name="errors"></param>
+    /// <param name="distance"></param>
+    /// <param name="learnt">Gets the soft bits of round BpLearnt, or null.</param>
+    /// <param name="least">See there.</param>
+    /// <param name="failed">Leave out this many attempts, which have failed on the same soft bits before.</param>
+    /// <param name="promise">What the soft bits promised if no codeword was found and there was a limit, else infinite.</param>
+    /// <param name="hope">The same, but also if a codeword was found and is no message.</param>
+    public static bool Decode(float* soft, byte* known, int tries, byte* word, out int errors, out float distance, float* learnt, float least,
+        int failed, out float promise, out float hope)
+    {
+        promise = float.PositiveInfinity;
+        hope = TrackLeastRounds;
         float* sums = stackalloc float[OsdMaxTries*BitPad];
         errors = 0;
         distance = 0;
-        if (BeliefPropagation(soft, known, tries, sums, word, learnt))
+        if (BeliefPropagation(soft, known, tries, sums, word, learnt, out int fewest))
         {
             for (int i = 0; i < LdpcN; i++) if (word[i] != 0 ? soft[i] < 0 : soft[i] > 0) errors++;
         }
         else
         {
+            float value = float.PositiveInfinity;
+            if (tries != OsdNone && least > float.NegativeInfinity) hope = value = Information(soft) - fewest;
+            if (value < least)
+            {
+                promise = value;
+                return false;
+            }
             if (tries == OsdOnBits) errors = OrderedStatistics(soft, known, word);
-            for (int t = 0; t < tries && errors <= 0; t++) errors = OrderedStatistics(sums + t*BitPad, known, word);
-            if (errors <= 0) return false;
+            int attempts = value < OsdLeastMore ? Math.Min(tries, 1) : tries;
+            for (int t = failed; t < attempts && errors <= 0; t++) errors = OrderedStatistics(sums + t*BitPad, known, word);
+            if (errors <= 0)
+            {
+                promise = value;
+                return false;
+            }
         }
         int ones = 0;
         for (int i = 0; i < LdpcN; i++)
@@ -81,8 +131,9 @@ internal static unsafe class LdpcDecoder
     }
 
     /// <summary>Returns whether a valid codeword was found. Of the first <paramref name="keep"/> rounds, the sums of
-    /// the soft bits so far go to <paramref name="kept"/>, and those of round BpLearnt to <paramref name="learnt"/>.</summary>
-    private static bool BeliefPropagation(float* input, byte* known, int keep, float* kept, byte* word, float* learnt)
+    /// the soft bits so far go to <paramref name="kept"/>, and those of round BpLearnt to <paramref name="learnt"/>. fewest: the
+    /// fewest checks that failed in a round.</summary>
+    private static bool BeliefPropagation(float* input, byte* known, int keep, float* kept, byte* word, float* learnt, out int fewest)
     {
         const int Edges = CheckBits*CheckPad;
         // soft bits as received, after this round, and summed over the rounds; messages between bits and checks
@@ -97,6 +148,7 @@ internal static unsafe class LdpcDecoder
         new Span<float>(toBit, Edges + Lanes).Clear();
         bool anyKnown = new Span<byte>(known, LdpcN).ContainsAnyExcept((byte)0);
         int stalled = 0, before = 0;
+        fewest = LdpcM;
         for (int round = 0; ; round++)
         {
             for (int i = 0; i < BitPad; i += Lanes)
@@ -122,6 +174,7 @@ internal static unsafe class LdpcDecoder
                 }
                 unsatisfied += BitOperations.PopCount(parity.ExtractMostSignificantBits());
             }
+            fewest = Math.Min(fewest, unsatisfied);
             if (unsatisfied == 0)
             {
                 for (int i = 0; i < LdpcN; i++) word[i] = z[i] > 0 ? (byte)1 : (byte)0;
@@ -200,57 +253,58 @@ internal static unsafe class LdpcDecoder
 
     /// <summary>The generator matrix with its columns in the given order, packed by rows: g[c*Rows + r] is word c of
     /// row r. Reduced to systematic form; the pivot of a row is searched up to 20 columns past the information
-    /// bits. Returns whether every row has one.</summary>
+    /// bits. Returns whether every row has one.
+    ///
+    /// Until the end the matrix is kept by columns: 32 of the 91 bits of column c are part[k*BitPad + c]. To add the pivot row to the
+    /// others then means to add one mask to all columns that have its bit.</summary>
     private static bool Reduce(int* order, ulong* g)
     {
+        const int PartBits = 32, Parts = (LdpcK + PartBits - 1)/PartBits;
+        uint* part = stackalloc uint[Parts*BitPad];
+        new Span<uint>(part, Parts*BitPad).Clear();
+        for (int c = 0; c < LdpcN; c++)
+        {
+            UInt128 column = LdpcCode.Column[order[c]];
+            for (int k = 0; k < Parts; k++) part[k*BitPad + c] = (uint)(column >> k*PartBits);
+        }
+        bool regular = true;
+        Vector256<uint> one = Vector256.Create(1u);
+        uint* mask = stackalloc uint[Parts];
+        for (int id = 0; id < LdpcK; id++)
+        {
+            int shift = id%PartBits, pivot = id;
+            uint* own = part + id/PartBits*BitPad;
+            while (pivot < LdpcK + OsdPivotExtra && (own[pivot] >> shift & 1) == 0) pivot++;
+            if (pivot == LdpcK + OsdPivotExtra) { regular = false; continue; }
+            if (pivot != id)
+            {
+                for (int k = 0; k < Parts; k++) (part[k*BitPad + id], part[k*BitPad + pivot]) = (part[k*BitPad + pivot], part[k*BitPad + id]);
+                (order[id], order[pivot]) = (order[pivot], order[id]);
+            }
+            for (int k = 0; k < Parts; k++) mask[k] = part[k*BitPad + id];
+            mask[id/PartBits] ^= 1u << shift;
+            if ((mask[0] | mask[1] | mask[2]) == 0) continue; // an information bit: nothing to add
+            Vector256<uint> m0 = Vector256.Create(mask[0]), m1 = Vector256.Create(mask[1]), m2 = Vector256.Create(mask[2]);
+            for (int c = regular ? id/Lanes*Lanes : 0; c < BitPad; c += Lanes)     // the columns before have a single 1
+            {
+                Vector256<uint> has = default(Vector256<uint>) - (Vector256.Load(own + c) >>> shift & one);
+                (Vector256.Load(part + c) ^ m0 & has).Store(part + c);
+                (Vector256.Load(part + BitPad + c) ^ m1 & has).Store(part + BitPad + c);
+                (Vector256.Load(part + 2*BitPad + c) ^ m2 & has).Store(part + 2*BitPad + c);
+            }
+        }
         ulong* low = stackalloc ulong[CodeWordBits], high = stackalloc ulong[CodeWordBits];
-        for (int c = 0; c < CodeWords; c++)
+        for (int c = 0; c < CodeWords; c++)                   // and now by rows
         {
             for (int b = 0; b < CodeWordBits; b++)
             {
-                UInt128 column = CodeWordBits*c + b < LdpcN ? LdpcCode.Column[order[CodeWordBits*c + b]] : 0;
-                (low[b], high[b]) = ((ulong)column, (ulong)(column >> CodeWordBits));
+                int at = CodeWordBits*c + b;
+                (low[b], high[b]) = at < LdpcN ? (part[at] | (ulong)part[BitPad + at] << PartBits, part[2*BitPad + at]) : (0, 0);
             }
             Transpose(low);
             Transpose(high);
             for (int r = 0; r < LdpcK; r++) g[c*Rows + r] = r < CodeWordBits ? low[r] : high[r - CodeWordBits];
             g[c*Rows + LdpcK] = 0;
-        }
-        bool regular = true;
-        Vector256<ulong> one = Vector256.Create(1UL);
-        ulong* p = stackalloc ulong[CodeWords];
-        for (int id = 0; id < LdpcK; id++)
-        {
-            for (int c = 0; c < CodeWords; c++) p[c] = g[c*Rows + id];
-            int word = id >> CodeWordShift, column = -1;
-            ulong rest = p[word] >> (id & CodeWordMask);
-            if (rest != 0) column = id + BitOperations.TrailingZeroCount(rest);
-            else if (word == 0 && p[1] != 0) column = CodeWordBits + BitOperations.TrailingZeroCount(p[1]);
-            if (column < 0 || column > LdpcK + OsdPivotExtra - 1) { regular = false; continue; }
-            ulong* gw = g + word*Rows;
-            int shift = id & CodeWordMask;
-            if (column != id)
-            {
-                ulong* gc = g + (column >> CodeWordShift)*Rows;
-                int from = column & CodeWordMask;
-                for (int r = 0; r < Rows; r++)
-                {
-                    ulong differ = ((gw[r] >> shift) ^ (gc[r] >> from)) & 1;
-                    gw[r] ^= differ << shift;
-                    gc[r] ^= differ << from;
-                }
-                (order[id], order[column]) = (order[column], order[id]);
-                for (int c = 0; c < CodeWords; c++) p[c] = g[c*Rows + id];
-            }
-            Vector256<ulong> p0 = Vector256.Create(p[0]), p1 = Vector256.Create(p[1]), p2 = Vector256.Create(p[2]);
-            for (int r = 0; r < Rows; r += 4)
-            {
-                Vector256<ulong> mask = default(Vector256<ulong>) - ((Vector256.Load(gw + r) >> shift) & one);
-                (Vector256.Load(g + r) ^ (p0 & mask)).Store(g + r);
-                (Vector256.Load(g + Rows + r) ^ (p1 & mask)).Store(g + Rows + r);
-                (Vector256.Load(g + 2*Rows + r) ^ (p2 & mask)).Store(g + 2*Rows + r);
-            }
-            for (int c = 0; c < CodeWords; c++) g[c*Rows + id] = p[c];       // the pivot row itself stays
         }
         return regular;
     }

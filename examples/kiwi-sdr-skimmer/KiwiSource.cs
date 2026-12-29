@@ -96,7 +96,7 @@ internal sealed class KiwiSource(KiwiSettings settings, Receiver[] list, Action<
 
     private static long NowMs => Stopwatch.GetTimestamp()/(Stopwatch.Frequency/MsPerS);
     private static double UtcNow => (DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds;
-    private static void Say(string text) => Console.Error.WriteLine(text);
+    private static void Say(string text) => Log.Say(text);
 
     // ---- slots -----------------------------------------------------------------------------
 
@@ -105,9 +105,14 @@ internal sealed class KiwiSource(KiwiSettings settings, Receiver[] list, Action<
         if (_slotNo < 0) return;
         _closedNo = _slotNo;
         _slotNo = -1;
-        double coverage = (double)_placed/SlotSamples;
-        if (coverage < CoverMin) return;
-        onSlot(new(DateTime.UnixEpoch.AddSeconds(_closedNo*SlotSeconds), Math.Min(coverage, 1), _levels > 0 ? _levelSum/_levels : 0, _delay, _now.Label, _slot));
+        double coverage = Math.Min((double)_placed/SlotSamples, 1);
+        DateTime start = DateTime.UnixEpoch.AddSeconds(_closedNo*SlotSeconds);
+        if (coverage < CoverMin)
+        {
+            Log.Write(start, (LogKind.Skip, string.Create(CultureInfo.InvariantCulture, $"receiver={_now.Label} received={coverage:F2}, too little")));
+            return;
+        }
+        onSlot(new(start, coverage, _levels > 0 ? _levelSum/_levels : 0, _delay, _now.Label, _slot));
         _slot = new short[SlotSamples];
     }
 
@@ -471,6 +476,14 @@ internal sealed class KiwiSource(KiwiSettings settings, Receiver[] list, Action<
             if (!_now.IsSame(before)) break;
         }
         RetryAfter(0);
+    }
+
+    /// <summary>This receiver brought no message for a while: goes on to another one, if it is still the one in use and there is a list.</summary>
+    public void Leave(string receiver)
+    {
+        if (list.Length == 0 || receiver != _now.Label) return;
+        Say($"{receiver}: no message in {QuietSlots} slots, going on to another receiver");
+        Next();
     }
 
     public void Stop()

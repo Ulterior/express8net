@@ -6,6 +6,24 @@ It is all C#, with no native libraries, and runs on Windows and Linux.
 **Decodes signals down to about -23 dB SNR, up to about 1.8 dB weaker than the standard WSJT-X decoder does.** See
 [Sensitivity](https://github.com/Ulterior/express8c#sensitivity) of the C version, which finds the same.
 
+**New in 1.6: `--extra-deep` finds 2% more in busy slots,** as [express8c 1.6.0](https://github.com/Ulterior/express8c/blob/main/OPTIMIZATIONS.md#overlapping-stations-together-version-16)
+does. It takes stations that overlap out of the recording together, which uncovers weaker ones below them. In 4,293 slots from KiwiSDR receivers express8c
+found 2,540 messages more than before and missed 17. In 1,577 of these slots
+express8net finds the same messages, but for 12 of 38,381 at the limit of what can be decoded, 5 of them gained and 7 lost.
+
+Versions 1.4 and 1.5 were left out, so this one also brings what is new in express8c 1.5:
+
+- Messages of [kinds that random bits often look like](https://github.com/Ulterior/express8c/blob/main/OPTIMIZATIONS.md#more-kinds-of-false-messages),
+  such as `P6ROU U02KSX/R R OB42`, are checked more strictly.
+- A message is shown only once, and with its callsign, if a [hashed callsign](#hashed-callsigns) becomes known within the slot.
+- At depth 3 `--extra-deep` no longer misses the few messages that only depth 3 found.
+- It is faster than version 1.3 in the test recordings: about 15% at depth 3, and 10% with `--extra-deep`, although that does more. It
+  [gives up early](https://github.com/Ulterior/express8c/blob/main/OPTIMIZATIONS.md#giving-up-early) on candidates that cannot be decoded.
+- The result is the same every time. Before, a message at the limit of what `--extra-deep` can decode could be there in one run and missing in the next.
+
+[`kiwi-sdr-skimmer`](#live-from-a-kiwisdr) takes bands such as `20m`, leaves a receiver that brings no messages, and can write a
+[detailed log](#the-log-file) with `--output`.
+
 **New in 1.3: [`--extra-deep`](#--extra-deep) (`ExtraDeep`) finds more, again without losing anything.** It copes better with other stations
 in the way, and finds stations almost on top of a stronger one. A `*` marks what only it finds. `--cty.dat` adds the
 [country of the caller](#country-of-the-caller), and `--json` prints the messages as [JSON](#json). There are also fewer
@@ -19,13 +37,13 @@ messages in the terminal. It needs no radio and no sound card.
 frequency. Depth 3 and [`--extra-deep`](#--extra-deep) (`ExtraDeep` in the library) now keep every message that depth 2 finds. Version
 1.1.2 found more because it no longer [misses strong signals](#why-strong-signals-were-missed).
 
-| Messages in the 54 test recordings | 1.1.1 | 1.1.2 | 1.2.0 | 1.3.0 |
-|---|---|---|---|---|
-| Depth 1 | 343 | 353 | 353 | 353 |
-| Depth 2 | 403 | 417 | 430 | 430 |
-| Depth 3 | 415 | 429 | 447 | 447 |
-| Depth 2, `--extra-deep` | 444 | 458 | 481 | 490 |
-| Depth 3, `--extra-deep` | 448 | 464 | 494 | 501 |
+| Messages in the 54 test recordings | 1.1.1 | 1.1.2 | 1.2.0 | 1.3.0 | 1.6.0 |
+|---|---|---|---|---|---|
+| Depth 1 | 343 | 353 | 353 | 353 | 353 |
+| Depth 2 | 403 | 417 | 430 | 430 | 430 |
+| Depth 3 | 415 | 429 | 447 | 447 | 447 |
+| Depth 2, `--extra-deep` | 444 | 458 | 481 | 490 | 491 |
+| Depth 3, `--extra-deep` | 448 | 464 | 494 | 501 | 503 |
 
 ### Why strong signals were missed
 
@@ -45,7 +63,7 @@ That found 10 to 16 more messages in the 54 test recordings and lost none.
 |---|---|---|---|---|---|---|
 | [express8c](https://github.com/Ulterior/express8c) (C) | 15 ms | 34 ms | 75 ms | 9 ms | 20 ms | 44 ms |
 | [express8js](https://github.com/Ulterior/express8js) (JavaScript, Node.js 22) | 114 ms | 240 ms | 504 ms | 94 ms | 214 ms | 402 ms |
-| [express8net](https://github.com/Ulterior/express8net) (C#, .NET 10) | 45 ms | 96 ms | 202 ms | 25 ms | 54 ms | 114 ms |
+| [express8net](https://github.com/Ulterior/express8net) (C#, .NET 10) | 45 ms | 96 ms | 175 ms | 25 ms | 54 ms | 99 ms |
 | [express8java](https://github.com/Ulterior/express8java) (Java 21) | 73 ms | 148 ms | 297 ms | 39 ms | 81 ms | 169 ms |
 | [express8rust](https://github.com/Ulterior/express8rust) (Rust) | 19 ms | 43 ms | 91 ms | 11 ms | 26 ms | 53 ms |
 
@@ -55,14 +73,14 @@ help the main thread.
 
 All find the same messages: 430 at depth 2 and 447 at depth 3.
 
-With `--extra-deep` express8c, express8js and express8rust find 491 at depth 2 and 503 at depth 3 since version 1.6.0, express8net and express8java 490
+With `--extra-deep` express8c, express8js, express8net and express8rust find 491 at depth 2 and 503 at depth 3 since version 1.6.0, express8java 490
 and 501:
 
 | Project | Depth 2 ST | Depth 3 ST | Depth 2 MT4 | Depth 3 MT4 |
 |---|---|---|---|---|
 | [express8c](https://github.com/Ulterior/express8c) (C) | 126 ms | 207 ms | 74 ms | 117 ms |
 | [express8js](https://github.com/Ulterior/express8js) (JavaScript, Node.js 22) | 820 ms | 1255 ms | 640 ms | 915 ms |
-| [express8net](https://github.com/Ulterior/express8net) (C#, .NET 10) | 313 ms | 458 ms | 176 ms | 253 ms |
+| [express8net](https://github.com/Ulterior/express8net) (C#, .NET 10) | 284 ms | 423 ms | 160 ms | 232 ms |
 | [express8java](https://github.com/Ulterior/express8java) (Java 21) | 577 ms | 914 ms | 319 ms | 476 ms |
 | [express8rust](https://github.com/Ulterior/express8rust) (Rust) | 160 ms | 254 ms | 94 ms | 146 ms |
 
@@ -234,7 +252,7 @@ The `--` options can stand anywhere. The others go by position, so to give a cal
 the depth. **The default depth of the program is 1 (`Fast`), that of the library is `Normal`.**
 
 One line per message goes to standard output, after a header line. The columns are the members of `Ft8Message`;
-`dr` is `TimeOffset`, `nap` is `AprioriType` and `qual` is `Quality`. At most 128 messages are printed. The line
+`dr` is `TimeOffset`, `nap` is `AprioriType` and `qual` is `Quality`. At most 200 messages are printed. The line
 `elapsed ...` and all error messages go to standard error.
 
 A `*` after the `SNR`, like `-24*`, marks messages that only [`--extra-deep`](#--extra-deep) found.
@@ -276,26 +294,28 @@ The list is [cty.dat](https://www.country-files.com) by Jim Reisert AD1C, next t
 |---|---|---|---|---|
 | 1, `Fast` | One stage, basic error correction | 353 | 45 ms | 25 ms |
 | 2, `Normal` | Three stages, stronger error correction, a second try for signals that do not decode | 430 | 96 ms | 54 ms |
-| 3, `Deep` | All of depth 2, then weaker candidates and harder error correction on what is left | 447 | 202 ms | 114 ms |
-| 2 `--extra-deep` | All of depth 2, then follows the phase of the signals that are left, see [below](#--extra-deep) | 490 | 313 ms | 176 ms |
-| 3 `--extra-deep` | The same, and tries harder | 501 | 458 ms | 253 ms |
+| 3, `Deep` | All of depth 2, then weaker candidates and harder error correction on what is left | 447 | 175 ms | 99 ms |
+| 2 `--extra-deep` | All of depth 2, then follows the phase of the signals that are left, see [below](#--extra-deep) | 491 | 284 ms | 160 ms |
+| 3 `--extra-deep` | The same, and tries harder | 503 | 423 ms | 232 ms |
 
 The times are averages per recording for a decoder that stays in memory, measured like those at the top.
 
 ### `--extra-deep`
 
 Decodes signals that are 0.8 to 1.4 dB weaker than depth 2 does, and many more next to strong ones, but takes
-about 3 times as long. It works in four steps:
+about 3 times as long. It works in these steps:
 
 1. It runs the normal decoder at depth 2 and keeps every message, so nothing it finds can get lost.
 2. It takes these signals out of the recording with refined timing, and looks at what is left in another way. The normal
    soft decisions compare tones within groups of up to 3 symbols. Now the decoder follows the phase and strength of a signal
    through all 79 symbols.
 3. If a signal is there but does not decode, it tries more: as if another station hit some of the tones, with the noise of each tone
-   measured by itself, and 5 or 10 ms beside the best time. At depth 3 it goes up to 15 ms and 0.5 Hz beside it.
+   measured by itself, with both, and 5 or 10 ms beside the best time. At depth 3 it goes up to 15 ms and 0.5 Hz beside it.
 4. It takes the signals out once more, in a way that leaves stations only a few Hz away in place, and looks again.
+5. At depth 3 it looks at what is left once more with the methods of depth 3.
+6. It takes the signals out a last time, those that overlap together, and looks once more.
 
-In the output a `*` after the SNR, like `-24*`, marks the messages that only the steps 2 to 4 found.
+In the output a `*` after the SNR, like `-24*`, marks the messages that only the steps 2 to 4 and 6 found.
 
 Synthetic signals at depth 2, each decoded with and without the option:
 
@@ -309,10 +329,9 @@ Synthetic signals at depth 2, each decoded with and without the option:
 | Next to a strong signal | 66.7% | 84.0% | – |
 | Busy band | 71.2% | 79.0% | – |
 
-- In the 54 test recordings it finds 60 more messages than depth 2 and loses none. With depth 3 it finds 71 more.
+- In the 54 test recordings it finds 61 more messages than depth 2 and loses none. With depth 3 it finds 73 more.
 - It works at depth 2 and 3. If you give no depth, the program uses depth 2.
-- Of 33,974 synthetic signals it gained 3,695 at depth 2 and 4,159 at depth 3, and lost none that depth 2 finds. A signal
-  that only depth 3 without the option finds can be missing, but that is rare.
+- Of 33,974 synthetic signals it gained 3,695 at depth 2 and 4,159 at depth 3, and lost none that depth 2 finds.
 - False decodes in these 2,450 synthetic recordings: 16 at depth 2 instead of 6, and 17 at depth 3 instead of 11. In
   3,000 recordings of noise alone there were none.
 - `--refine-fix` of earlier versions (`RefineFix` in the library) still works at depth 2. Depth 3 and `--extra-deep` include it.
@@ -391,21 +410,29 @@ express8net-encode multift8 [options] <out.wav> <messages.txt>
 decodes every 15-second slot and prints the messages. **Enter** changes to another receiver, Ctrl+C stops:
 
 ```
-kiwi-sdr-skimmer <frequency in kHz> [address] [options]
+kiwi-sdr-skimmer <band or frequency in kHz> [address] [options]
 ```
 
 | Command | Does |
 |---|---|
 | `kiwi-sdr-skimmer` | shows the help |
-| `kiwi-sdr-skimmer 14074` | decodes 20 m, on a random receiver from the list |
-| `kiwi-sdr-skimmer 18100 sa4bna.hopto.org:8073` | decodes 17 m, on this receiver |
-| `kiwi-sdr-skimmer 14074 --extra-deep --cty.dat` | finds more weak signals, and shows the country of the caller |
-| `kiwi-sdr-skimmer 14074 --json > log.json` | writes the messages as [JSON](#json) to a file |
+| `kiwi-sdr-skimmer 20m` | decodes 20 m, on a random receiver from the list |
+| `kiwi-sdr-skimmer 17m sa4bna.hopto.org:8073` | decodes 17 m, on this receiver |
+| `kiwi-sdr-skimmer 14090` | decodes at another frequency, here 14090 kHz |
+| `kiwi-sdr-skimmer 20m --extra-deep --cty.dat` | finds more weak signals, and shows the country of the caller |
+| `kiwi-sdr-skimmer 20m --output log.txt` | shows the messages, and writes everything to a file |
+| `kiwi-sdr-skimmer 20m --json > messages.json` | writes the messages as [JSON](#json) to a file |
+
+A band stands for its usual FT8 frequency:
+
+| Band | 160m | 80m | 60m | 40m | 30m | 20m | 17m | 15m | 12m | 10m |
+|---|---|---|---|---|---|---|---|---|---|---|
+| kHz | 1840 | 3573 | 5357 | 7074 | 10136 | 14074 | 18100 | 21074 | 24915 | 28074 |
 
 In the [release](https://github.com/Ulterior/express8net/releases) the program is in the folder `examples/kiwi-sdr-skimmer`. From the source code:
 
 ```sh
-dotnet run -c Release --project examples/kiwi-sdr-skimmer -- 14074 --extra-deep --cty.dat
+dotnet run -c Release --project examples/kiwi-sdr-skimmer -- 20m --extra-deep --cty.dat
 ```
 
 ```
@@ -428,6 +455,10 @@ what only `--extra-deep` found. With `--json` the objects have these fields in p
 **The delay.** The audio arrives late, often by more than a second, because of the receiver's buffer and the network. The program measures
 this with the time offsets of the first messages and corrects it. It takes one or two slots after each change of the receiver.
 
+**Quiet receivers.** After 5 slots in a row without a message the program goes on to another receiver of the list, because
+this one may have no antenna or hear nothing on this band. It does so with an address you give, too. To stay with your
+address, use `--list` with an empty file.
+
 **The list.** `kiwi_receivers.txt`, next to the program, holds 849 receivers, 36 of them with `https`. Without an address the program takes them
 in random order, and so it does when you press Enter. If a receiver is full, does not answer or stops sending, it prints the error and goes on
 to another one; an address you give is tried first. You can edit the list: one address per line.
@@ -442,7 +473,30 @@ to another one; an address you give is tried first. You can edit the list: one a
 | `--password PW` | none | Only sent to the address you give |
 | `--list FILE` | `kiwi_receivers.txt` | Another list; an empty file makes it stay with the address you give |
 | `--cf HZ`, `--bw HZ` | 1500, 2400 | Centre and width of the received audio band |
-| `--save FOLDER` | off | Also saves every slot as a WAV file |
+| `--save FOLDER` | off | Also saves every slot as a WAV file. The folder has to exist |
+| `--output FILE` | off | Also writes [everything](#the-log-file) to this file |
+
+### The log file
+
+`--output FILE` writes a log for looking at a run later; the screen stays the same. It has the settings, every connection and error,
+and every slot with its messages. A new run adds to the file. Each line starts with the time (UTC) and its kind:
+
+```
+2026-12-29 03:39:45  note   connecting to 127.0.0.1:18712, chosen at random
+2026-12-29 03:40:00  slot   receiver=127.0.0.1:18712 level=-80 received=1.00 delay=0.00 rms=1216 peak=9444 messages=6 decode_s=0.29 ready_s=0.3
+2026-12-29 03:40:00  msg      -1    1.4 1717.8  13.8  1.00  SB0M IK8HEQ 73 | Italy
+```
+
+| Kind | Meaning |
+|---|---|
+| `start` | Version and settings, without the password |
+| `note` | What the program also tells on the screen, such as a change of the receiver |
+| `slot` | A slot: receiver, level in dBm, part that arrived, corrected delay in s, mean and highest sample value, number of messages, time for decoding, and how long after the end of the slot the messages were there |
+| `msg` | A message: SNR in dB, with `*` if only `--extra-deep` found it, time offset in s, audio frequency in Hz, `sync` and `qual` as in the [output of the decoder](#output), message, and with `--cty.dat` the country |
+| `skip` | A slot that was not decoded, and why |
+
+For `start` and `note` the time is that of the event, for the others the start of the slot. After each slot the file is written to the disk, so a
+power cut costs one slot at most.
 
 The computer's clock should be right to about a second. Many receivers limit the time per day for each user. It is a translation of the
 [one in express8c](https://github.com/Ulterior/express8c#live-from-a-kiwisdr), which cannot use receivers with `https`. `KiwiSource.cs` and `Connection.cs`
@@ -480,7 +534,7 @@ runs. Native programs do not have this delay. Most of the time goes into Fourier
 dotnet test -c Release
 ```
 
-The 54 recordings are decoded at each depth, with and without `--extra-deep` and `--refine-fix`, and compared with the output of express8c 1.4.1.
+The 54 recordings are decoded at each depth, with and without `--extra-deep` and `--refine-fix`, and compared with the output of express8c 1.6.0.
 The messages, SNR, times and frequencies are the same. One of the sync strengths differs in the last digit.
 Other tests cover every form of message, the countries, the programs and their exit codes. Tested on Linux x64, also with the AVX2, AVX
 and all other vector instructions switched off, and with the Windows build under Wine.

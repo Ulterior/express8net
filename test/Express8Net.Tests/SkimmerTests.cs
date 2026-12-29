@@ -38,6 +38,38 @@ public class SkimmerTests
     }
 
     [Fact]
+    public void BandsAreWithinTheRange()
+    {
+        Assert.Contains(("20m", 14074), KiwiConstants.Bands);
+        Assert.Contains(("17m", 18100), KiwiConstants.Bands);
+        Assert.All(KiwiConstants.Bands, band => Assert.InRange(band.Khz, KiwiConstants.FreqMin, KiwiConstants.FreqMax));
+    }
+
+    [Fact]
+    public void QuietReceivers()
+    {
+        var finder = new QuietFinder();
+        Assert.All(new[] { 0, 0, 0, 0, 1, 0, 0 }, messages => Assert.False(finder.Add("a", messages)));
+        // counted for each receiver by itself, and again from the start
+        Assert.Equal([false, false, false, false, true, false], Enumerable.Range(0, 6).Select(_ => finder.Add("b", 0)));
+    }
+
+    [Fact]
+    public void LogFile()
+    {
+        string file = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName());
+        try
+        {
+            Log.Open(file);
+            Log.Write(new(2026, 12, 28, 6, 33, 0, DateTimeKind.Utc), (LogKind.Slot, "receiver=a"), (LogKind.Msg, "CQ LY1H KO24"));
+            Log.Close();
+            Log.Note(LogKind.Note, "after it was closed");
+            Assert.Equal("\n2026-12-28 06:33:00  slot   receiver=a\n2026-12-28 06:33:00  msg    CQ LY1H KO24\n", File.ReadAllText(file));
+        }
+        finally { File.Delete(file); }
+    }
+
+    [Fact]
     public void Delay()
     {
         var finder = new DelayFinder();

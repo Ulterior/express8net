@@ -5,14 +5,17 @@ namespace Express8Net;
 internal static class Baseline
 {
     /// <summary>Fits a smooth curve to the lowest tenth of the values in each of 10 parts of a spectrum. power is
-    /// changed to dB; level gets the curve in dB. Both start with the first bin of the band.</summary>
-    public static void Fit(Span<float> power, Span<float> level)
+    /// changed to dB; level gets the curve in dB. It cannot follow the edges of a receiver's filter, where it is much too high or too
+    /// low, so parts gets another one: the mean of these values in the middle of each part, and straight lines between. All start
+    /// with the first bin of the band.</summary>
+    public static void Fit(Span<float> power, Span<float> level, Span<float> parts)
     {
         foreach (ref float v in power) v = DbPerBel*MathF.Log10(v);
         int length = power.Length/BaseSegments, middle = power.Length/2, count = 0;
         Span<int> order = stackalloc int[SpecBins];
         var x = new double[BasePoints];
         var y = new double[BasePoints];
+        var means = new double[BaseSegments];
         for (int n = 0; n < BaseSegments; n++)
         {
             Span<float> part = power.Slice(n*length, length);
@@ -23,16 +26,28 @@ internal static class Baseline
                 int rank = (int)MathF.Round(length*Percent*BasePercentile, MidpointRounding.AwayFromZero);
                 limit = part[order[Math.Clamp(rank, 1, length) - 1]];
             }
-            for (int i = 0; i < length && count < BasePoints; i++)
+            double sum = 0;
+            int quiet = 0;
+            for (int i = 0; i < length; i++)
             {
                 if (!(part[i] <= limit)) continue;
+                sum += part[i];
+                quiet++;
+                if (count == BasePoints) continue;
                 x[count] = n*length + i - middle;
                 y[count++] = part[i];
             }
+            means[n] = quiet > 0 ? sum/quiet : limit;
         }
         var curve = new double[power.Length];
         FitCurve(x.AsSpan(0, count), y.AsSpan(0, count), -middle, curve);
         for (int i = 0; i < level.Length; i++) level[i] = (float)(curve[i] + BaseRaiseDb);
+        for (int i = 0; i < parts.Length; i++)
+        {
+            double at = length > 0 ? Math.Clamp((double)i/length - 0.5, 0, BaseSegments - 1) : 0;
+            int n = Math.Min((int)at, BaseSegments - 2);
+            parts[i] = (float)(means[n] + (at - n)*(means[n + 1] - means[n]) + BaseRaiseDb);
+        }
     }
 
     /// <summary>The smooth curve of 5 terms that lies closest to the points (least squares), at first, first + 1, ...

@@ -34,6 +34,8 @@ internal sealed unsafe class Search
 
     /// <summary>The noise level in dB of each bin, from the last call of Run. Bin k is at k - 1.</summary>
     public float[] Noise { get; } = new float[SpecBins];
+    /// <summary>The same by another way, see Baseline.Fit.</summary>
+    public float[] NoiseInParts { get; } = new float[SpecBins];
 
     /// <summary>The match with the sync tones, relative to the noise, of bins low ... high, from the last call.</summary>
     public (float[] Match, int Low) Curve => (_near[_low..(_high + 1)], _low);
@@ -81,7 +83,8 @@ internal sealed unsafe class Search
 
         for (int t = 1; t < BaseTasks; t++) for (int i = 0; i < SpecBins; i++) _sums[0][i] += _sums[t][i];
         Array.Clear(Noise);
-        Baseline.Fit(_sums[0].AsSpan(_low - 1, count), Noise.AsSpan(_low - 1, count));
+        Array.Clear(NoiseInParts);
+        Baseline.Fit(_sums[0].AsSpan(_low - 1, count), Noise.AsSpan(_low - 1, count), NoiseInParts.AsSpan(_low - 1, count));
         return Candidates(threshold, qsoFreq);
     }
 

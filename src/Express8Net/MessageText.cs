@@ -67,6 +67,30 @@ internal static class MessageText
         public bool GetFlag() => Get(1) != 0;
     }
 
+    /// <summary>Is it of a kind that stations hardly send, but random bits often are? In a standard message /R at a callsign, /P at both,
+    /// or R with a locator; the contest messages; and a callsign of the greatest length.</summary>
+    public static bool IsRare(ReadOnlySpan<byte> bits)
+    {
+        static ulong Number(ReadOnlySpan<byte> bits)
+        {
+            ulong n = 0;
+            foreach (byte bit in bits) n = 2*n + bit;
+            return n;
+        }
+        bool first = bits[Suffix1Bit] != 0, second = bits[Suffix2Bit] != 0;
+        bool rogerGrid = bits[RogerBit] != 0 && Number(bits.Slice(Grid4Bit, Grid4Bits)) <= MaxGrid4;
+        switch (TypeOf(bits))
+        {
+            case (I3N3, var n3): return n3 is N3FieldDay or N3FieldDay2 or N3Wspr;
+            case (I3Rtty or I3EuVhf, _): return true;
+            case (I3Nonstandard, _):                          // the callsign follows a hash; blanks can be on either side of it
+                ulong call = Number(bits.Slice(Hash12, Call58Bits));
+                return call >= Call58Long && call%(ulong)HashChars.Length != 0;
+            case (I3Standard, _): return first || second || rogerGrid;
+            default: return first && second || rogerGrid;
+        }
+    }
+
     /// <summary>i3 and n3 of a message.</summary>
     public static (int I3, int N3) TypeOf(ReadOnlySpan<byte> bits)
     {

@@ -13,7 +13,12 @@ internal static class KiwiConstants
     public const string OptCentre = "--cf";
     public const string OptWidth = "--bw";
     public const string OptSave = "--save";
-    public const double FreqExample = 14074;                  // kHz, FT8 on 20 m
+    public const string OptOutput = "--output";
+    // the usual FT8 frequencies of the bands a KiwiSDR receives, in kHz
+    public static readonly (string Name, double Khz)[] Bands = [("160m", 1840), ("80m", 3573), ("60m", 5357), ("40m", 7074), ("30m", 10136),
+        ("20m", 14074), ("17m", 18100), ("15m", 21074), ("12m", 24915), ("10m", 28074)];
+    public const string BandExample = "20m";
+    public const double FreqExample = 14074;
     public const double FreqMin = 100;
     public const double FreqMax = 32000;
     public const int CentreDefault = 1500;                    // Hz above the dial frequency
@@ -26,6 +31,9 @@ internal static class KiwiConstants
     public const string TimeForm = "HHmmss";
     public const string JsonTimeForm = "yyyy-MM-ddTHH:mm:ssZ";
     public const int MessageWidth = 22;                       // of the message, before the country
+    public const int VersionParts = 3;                        // of the version of the program
+    public const string LogTimeForm = "yyyy-MM-dd HH:mm:ss";  // in the file of --output
+    public const int LogKindWidth = 5;                        // of the kind of a line in it
     public const string CtySource = "../../cty.dat";          // seen from the program, in the release packages
 
     // ==== times ==================================================================
@@ -47,6 +55,8 @@ internal static class KiwiConstants
     public const int MsPerS = 1000;
     public const double HzPerKhz = 1000;
     public const int MaxRedirects = 6;
+
+    public const int QuietSlots = 5;                          // after so many slots without a message it goes on to another receiver
 
     // timing of the audio, see KiwiSource
     public const int RateSpread = 100;                        // samples/s; other rates than 12000 are not supported

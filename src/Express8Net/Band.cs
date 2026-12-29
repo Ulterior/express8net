@@ -12,7 +12,8 @@ internal enum Failure { None, Sync, Decode, TryAgain }
 /// Between passes only the signals just decoded are subtracted. Most candidates are far from them in frequency, so
 /// the next pass would demodulate the same data and fail in the same way. For every pass the energy of the change in
 /// each 1 Hz block of the spectrum is kept. A candidate that failed is skipped if the changes since then, within the
-/// band it is demodulated from, add up to less than 1e-8 of that band's energy (-80 dB).</summary>
+/// band it is demodulated from, add up to less than 1e-8 of that band's energy (-80 dB). Beyond depth 2 every stage subtracts all
+/// signals anew and in another way, which changes every band a little, so there the limit is higher.</summary>
 internal sealed unsafe class Band
 {
     private record struct Attempt(float Freq, float Time, int Pass, int Next, Failure Failure, int Method);
@@ -29,6 +30,9 @@ internal sealed unsafe class Band
     {
         for (int p = 0; p < MaxPasses; p++) _change[p] = new double[BandBlocks + 1];
     }
+
+    /// <summary>The limit of this stage, see ReuseChange.</summary>
+    public double Reuse { get; set; } = ReuseChange;
 
     public float* Re => _re[_current].At;
     public float* Im => _im[_current].At;
@@ -97,7 +101,7 @@ internal sealed unsafe class Band
             if (a.Freq != candidate.Freq || a.Time != candidate.Time || !(a.Failure == Failure.Sync || !apriori && a.Method == method)) continue;
             double moved = 0;                                 // amplitudes add up at worst
             for (int p = a.Pass + 1; p < _passes; p++) moved += Math.Sqrt(_change[p][to] - _change[p][from]);
-            if (moved*moved <= ReuseChange*(_energy[to] - _energy[from])) return true;
+            if (moved*moved <= Reuse*(_energy[to] - _energy[from])) return true;
         }
         return false;
     }

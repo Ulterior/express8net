@@ -78,13 +78,25 @@ internal static class Constants
     // signal subtraction
     public const int FilterLen = 4000;                        // length of the low-pass filter
     public const int SubBlock = 16;                           // its output is computed every 16th sample
+    public const int SubShift = 4;                            // log2 of that
     public const int SubBlocks = SignalSamples/SubBlock;
-    public const int FilterLenLong = 9600;                    // the same in the last stage of ExtraDeep
+    public const int FilterLenLong = 9600;                    // the same in the second stage of ExtraDeep
+    public const float TogetherNear = 50f;                    // Hz: stations closer than this overlap; their amplitudes are found together, ...
+    public const int TogetherStep = 64;                       //   ... at every 64th sample, ...
+    public const int TogetherTask = 64;                       //   ... this many points per task, ...
+    public const int TogetherRounds = 15;                     //   ... in this many rounds, ...
+    public const float TogetherDamp = 0.01f;                  //   ... a little too small, in case two of them are hardly different
+    public const float TogetherLeast = 1e-4f;                 // less of the filter's window than this is none
     public const int PhaseBlock = 32;                         // samples per phase block
     public const int Trials = 3;                              // start times compared by the refinement
     public const int TrialStep = 90;                          // samples between them
-    public const int TrialFft = 45000;                        // half the real FFT that measures the rest ...
-    public const int TrialFftFix = 90000;                     //   ... and with the corrected refinement
+    public const int TrialFft = 45000;                        // half the real FFT that measures the rest
+    // the corrected refinement measures only the band of the signal, which a filter cuts out
+    public const int Zoom = 15;                               // its output is needed at every 15th sample. It is a sum of as many ...
+    public const int ZoomOrder = 3;                           //   ... this many times over
+    public const int ZoomRow = 16;                            // a block of samples and one more, for whole vectors
+    public const int ZoomFft = SlotSamples/Zoom;              // of that output
+    public const int ZoomGains = 480;                         // bins from the middle of the band to its ends, and some more
 
     // ==== 3  decoder settings ====================================================
 
@@ -98,7 +110,7 @@ internal static class Constants
     public const int PassesFast = 2;                          // passes per stage at depth 1 ...
     public const int PassesFull = 3;                          //   ... and at depths 2 and 3
     public const int TriedTracker = 8;                        // added to the depth for failed candidates that were tried with the tracker
-    public const int MaxPasses = 12;                          // searches per recording
+    public const int MaxPasses = 18;                          // searches per recording
 
     // band searched, Hz
     public const int BandLow = 200;
@@ -151,7 +163,9 @@ internal static class Constants
     public const float SnrRatioFloor = 0.001f;                //   ... the ratio counts as this
     public const float QualScale = 60f;                       // quality = 1 - (errors + distance)/60
     public const double ReuseChange = 1e-8;                   // a failed candidate is tried again if its band
-                                                              // changed by more than this share of its energy
+                                                              // changed by more than this share of its energy, ...
+    public const double ReuseChangeDeep = 1e-4;               //   ... beyond depth 2 ...
+    public const double ReuseChangeLast = 1e-2;               //   ... and in the last stage of ExtraDeep
 
     // noise baseline
     public const int BaseSegments = 10;
@@ -219,7 +233,7 @@ internal static class Constants
     public const float TrackWeakTones = 6.4f;                 // mean noise of the tones but the strongest, in units of one tone
     public const float TrackToneNoiseMin = 0.8f;              // least noise of one tone, relative to the mean
     // A signal that does not decode is tried again as if other stations were in the way: with some tones that are hit by
-    // them, then with other noise in each tone.
+    // them, then with other noise in each tone, then with both.
     public const float TrackHit = 0.05f;                      // share of the tones that are hit ...
     public const float TrackHitNoise = 5f;                    //   ... and their noise, relative to the usual
     public const float TrackCalm = 0.7f;                      // the noise of a tone is the mean of this share of its powers, the weakest ...
@@ -232,8 +246,23 @@ internal static class Constants
     // is exact: this much, and this share of the evidence for a signal.
     public const int TrackCheckErrors = 24;
     public const float TrackCheckSlack = 10f;
-    public const float TrackCheckSlackText = 5f;              // the same for a free text or telemetry, but not with the tracker
     public const float TrackCheckShare = 0.01f;
+    // Some kinds of message are rare on the air, but random bits are often one: /R at a callsign, /P at both, R with a locator, the
+    // contest messages, a callsign of 11 characters. Free text and telemetry can be any bits. These are checked from fewer
+    // errors on, and have to be better than chance by this much.
+    public const int TrackCheckErrorsRare = 16;
+    public const float TrackCheckLeastRare = 5f;
+    public const float TrackCheckLeastText = 0f;
+    // What the soft bits of the tracker have to promise, or the ordered-statistics decoding is left out: their information in
+    // bits, of which a message needs 91, less the fewest failed checks of belief propagation. The least with which a message was
+    // found in 861 busy slots is given behind.
+    public const float TrackLeastFirst = -15f;                // in the first round: -8
+    public const float TrackLeastRounds = 5f;                 // in the first round, for more rounds: 11
+    public const float TrackLeastLast = 8f;                   // in the last round: 15
+    public const float TrackLeastOthers = 45f;                // in the first round, to try those of the decoder without the tracker, too
+    public const float OsdLeastMore = 12f;                    // for more than the first set of sums from belief propagation
+    public const int InformationSteps = 16;                   // table of the information in a soft bit: steps for 1 ...
+    public const int InformationSize = 256;                   //   ... and all of them
 
     // a-priori decoding: the types of known message
     public const int ApCq = 1;                                // CQ ??? ???
@@ -315,6 +344,10 @@ internal static class Constants
     // message types: i3, and n3 when i3 is 0
     public const int N3Bit = 71;                              // their place in the message
     public const int I3Bit = 74;
+    public const int Suffix1Bit = 28;                         // in a standard message: /R or /P at the first callsign, ...
+    public const int Suffix2Bit = 57;                         //   ... at the second, ...
+    public const int RogerBit = 58;                           //   ... R before what follows, ...
+    public const int Grid4Bit = 59;                           //   ... and the locator or report
     public const int TypeBits = 3;
     public const int I3N3 = 0;
     public const int I3Standard = 1;                          // with /R
@@ -341,6 +374,7 @@ internal static class Constants
     public const int TokenCqAbc = 1003;                       // CQ with 1 to 4 letters ...
     public const int TokenCqAbcLast = 532443;
     public const int Call58Bits = 58;                         // a whole callsign
+    public const ulong Call58Long = 6278211847988224;         // 38^10: from here on it does not start with a blank
     public const int CallAreaMin = 2;                         // place of the digit of a standard callsign: 2nd ...
     public const int CallAreaMax = 3;                         // ... or 3rd character
     public const int CallSuffixMax = 3;                       // letters after it
@@ -551,7 +585,7 @@ internal static class Constants
     public const int ExitOutput = 60;
     public const int ExitInput = 70;
     public const int ExitMessageCount = 255;
-    public const int MaxResults = 128;                        // messages printed by the decoder
+    public const int MaxResults = 200;                        // messages printed by the decoder
 
     // ==== 8  spectrogram =========================================================
 

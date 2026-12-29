@@ -48,9 +48,10 @@ internal static class Gfsk
 /// cos^2(pi j/N) = 1/2 + 1/2 cos(2 pi j/N) it is a combination of three window sums (of y, y cos and y sin, y = x c*),
 /// and each comes from sums over blocks of 16 samples as the difference of two running totals.
 ///
-/// The last stage of ExtraDeep uses a longer window. It follows a changing amplitude less well, but leaves alone what a
-/// second station only a few Hz away adds to it.</summary>
-internal sealed unsafe class Subtractor(Workers workers)
+/// The second stage of ExtraDeep uses a longer window. It follows a changing amplitude less well, but leaves alone what a
+/// second station only a few Hz away adds to it. RemoveTogether, for the last stage, does better: it finds the amplitudes of
+/// stations that overlap together.</summary>
+internal sealed unsafe partial class Subtractor(Workers workers)
 {
     private const int Sums = 8, SymbolBlocks = SymbolSamples/SubBlock;
     private const int Tasks = (Symbols + SymbolTask - 1)/SymbolTask, PhaseBlocks = SymbolSamples/PhaseBlock;
@@ -97,8 +98,24 @@ internal sealed unsafe class Subtractor(Workers workers)
     }
     private static readonly Filter _normal = new(FilterLen), _long = new(FilterLenLong);
 
+    // The filter that cuts out the band around a bin of the spectrum of the whole recording. It is 0 in the middle of each band that
+    // lands on the wanted one when only every 15th sample is kept, and below 1e-4 in all of them. What it does to the wanted band is
+    // known and undone.
+    private static readonly double[] _zoomShape = new double[ZoomOrder*Zoom];    // its taps for a band around 0 Hz
+    private static readonly float[] _zoomUndo = new float[ZoomGains];            // for the power, by the distance from the middle
+
     static Subtractor()
     {
+        _zoomShape[0] = 1;
+        for (int k = 0; k < ZoomOrder; k++)
+        {
+            for (int i = _zoomShape.Length - 1; i >= 0; i--) for (int j = Math.Max(i - Zoom + 1, 0); j < i; j++) _zoomShape[i] += _zoomShape[j];
+        }
+        for (int k = 0; k < ZoomGains; k++)
+        {
+            double a = Math.PI*k/SlotSamples;
+            _zoomUndo[k] = (float)Math.Pow(k == 0 ? 1.0/Zoom : Math.Sin(a)/Math.Sin(Zoom*a), 2*ZoomOrder);
+        }
         for (int part = 0; part < PulseSymbols; part++)
         {
             double sum = 0, atBlock = 0;
@@ -142,26 +159,17 @@ internal sealed unsafe class Subtractor(Workers workers)
     public int? Remove(float* audio, Signal signal, bool refine = false, bool fix = false, int? known = null, bool longer = false)
     {
         Filter filter = longer ? _long : _normal;
-        byte[] tones = signal.Tones;
-        double speed = TwoPi*signal.Freq/SampleRate, phase = 0;
-        var phases = new double[Symbols];
-        for (int s = 0; s < Symbols; s++)
-        {
-            phases[s] = phase;
-            var (left, tone, right) = Neighbours(tones, s);
-            phase += speed*SymbolSamples + left*_phaseAt[2, PhaseBlocks] + tone*_phaseAt[1, PhaseBlocks] + right*_phaseAt[0, PhaseBlocks];
-            phase %= TwoPi;
-        }
+        var turns = new Turns(signal);
         int StartAt(int shift) => (int)(signal.Time*SampleRate + 1f + shift) - 1;
         int start = known ?? StartAt(0);
         float* at = audio + start;
         if (!refine || known is not null)
         {
-            ForSymbols(s => { MakePhasor(s, phases[s], speed, tones); SumSymbol(at, s, filter, _signal); });
+            ForSymbols(s => { MakePhasor(s, turns); SumSymbol(at, s, filter, _signal); });
         }
         else
         {
-            ForSymbols(s => MakePhasor(s, phases[s], speed, tones));
+            ForSymbols(s => MakePhasor(s, turns));
             var power = new float[Trials];
             workers.Run(Trials, t => power[t] = PowerLeft(audio, StartAt((t - 1)*TrialStep), signal.Freq, fix, _trials[t]));
             // the lowest point of a parabola through the three
@@ -182,8 +190,29 @@ internal sealed unsafe class Subtractor(Workers workers)
         for (int s = t*SymbolTask; s < Math.Min((t + 1)*SymbolTask, Symbols); s++) action(s);
     });
 
-    private static (int Left, int Tone, int Right) Neighbours(byte[] tones, int s) =>
-        (tones[Math.Max(s - 1, 0)], tones[s], tones[Math.Min(s + 1, Symbols - 1)]);
+    /// <summary>The phase of a signal.</summary>
+    private sealed class Turns
+    {
+        private readonly byte[] _tones;
+        public readonly double Speed;
+        public readonly double[] Phases = new double[Symbols];   // at the start of each symbol
+
+        public Turns(Signal signal)
+        {
+            (_tones, Speed) = (signal.Tones, TwoPi*signal.Freq/SampleRate);
+            double phase = 0;
+            for (int s = 0; s < Symbols; s++)
+            {
+                Phases[s] = phase;
+                var (left, tone, right) = At(s);
+                phase += Speed*SymbolSamples + left*_phaseAt[2, PhaseBlocks] + tone*_phaseAt[1, PhaseBlocks] + right*_phaseAt[0, PhaseBlocks];
+                phase %= TwoPi;
+            }
+        }
+
+        /// <summary>The tone of a symbol and those next to it.</summary>
+        public (int Left, int Tone, int Right) At(int s) => (_tones[Math.Max(s - 1, 0)], _tones[s], _tones[Math.Min(s + 1, Symbols - 1)]);
+    }
 
     /// <summary>sin and cos of 0 ... 200</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -201,12 +230,14 @@ internal sealed unsafe class Subtractor(Workers workers)
         return (sin ^ ((n & two) << SignShift).AsSingle(), cos ^ (((n + one) & two) << SignShift).AsSingle());
     }
 
-    /// <summary>The phasor of symbol s, whose phase at the start is phase.</summary>
-    private void MakePhasor(int s, double phase, double speed, byte[] tones)
+    private void MakePhasor(int s, Turns turns) => MakePhasor(s, turns, _re.At + s*SymbolSamples, _im.At + s*SymbolSamples);
+
+    /// <summary>The phasor of symbol s.</summary>
+    private static void MakePhasor(int s, Turns turns, float* re, float* im)
     {
-        float* re = _re.At + s*SymbolSamples, im = _im.At + s*SymbolSamples;
+        double phase = turns.Phases[s], speed = turns.Speed;
         float* after = _phaseIn.At, now = after + SymbolSamples, before = now + SymbolSamples, count = _count.At;
-        var (left, tone, right) = Neighbours(tones, s);
+        var (left, tone, right) = turns.At(s);
         Vector256<float> w = Simd.All((float)speed), vl = Simd.All(left), vt = Simd.All(tone), vr = Simd.All(right);
         for (int b = 0; b < PhaseBlocks; b++)
         {
@@ -230,9 +261,12 @@ internal sealed unsafe class Subtractor(Workers workers)
     // ---- the filter ------------------------------------------------------------------------
 
     /// <summary>For each block of 16 samples of y = x c*, with x from at on: the sums of y, y cos and y sin.</summary>
-    private void SumSymbol(float* at, int s, Filter filter, Estimate estimate)
+    private void SumSymbol(float* at, int s, Filter filter, Estimate estimate) =>
+        SumSymbol(at, s, _re.At + s*SymbolSamples, _im.At + s*SymbolSamples, filter, estimate);
+
+    private static void SumSymbol(float* at, int s, float* re, float* im, Filter filter, Estimate estimate)
     {
-        float* x = at + s*SymbolSamples, re = _re.At + s*SymbolSamples, im = _im.At + s*SymbolSamples;
+        float* x = at + s*SymbolSamples;
         float* sums = estimate.Sums.At + s*SymbolBlocks*Sums;
         Vector256<float> c0 = Simd.Load(filter.BlockCos.At), c1 = Simd.Load(filter.BlockCos.At + Lanes);
         Vector256<float> s0 = Simd.Load(filter.BlockSin.At), s1 = Simd.Load(filter.BlockSin.At + Lanes);
@@ -328,13 +362,13 @@ internal sealed unsafe class Subtractor(Workers workers)
 
     /// <summary>Power that is left in the band of the signal if it is removed at a start time.
     ///
-    /// With fix, that is the power of the whole signal, as in WSJT-X. By default it is what the original express8
+    /// With fix, that is the power of the whole signal, as in WSJT-X, see BandPower. By default it is what the original express8
     /// measured: an FFT over the first 7.5 s only, read at twice the frequency of the signal, and raw samples past the
     /// end of the FFT.</summary>
     private float PowerLeft(float* audio, int start, float freq, bool fix, Estimate estimate)
     {
-        int half = fix ? TrialFftFix : TrialFft;
-        float* rest = (estimate.Rest ??= new(RestLength)).At, z = (estimate.Z ??= new(2*TrialFftFix)).At;
+        const int half = TrialFft;
+        float* rest = (estimate.Rest ??= new(RestLength)).At, z = (estimate.Z ??= new(2*TrialFft)).At;
         for (int s = 0; s < Symbols; s++) SumSymbol(audio + start, s, _normal, estimate);
         Amplitude(_normal, estimate);
         // silence where the signal is outside the recording; after the signal it always is
@@ -342,10 +376,11 @@ internal sealed unsafe class Subtractor(Workers workers)
         int end = Math.Clamp(SlotSamples - start, 0, SignalSamples);
         new Span<float>(rest + end, SignalSamples - end).Clear();
         for (int s = 0; s < Symbols; s++) RemoveSymbol(audio, start, s, estimate, rest);
-        new Span<float>(rest, 2*half).CopyTo(new(z, 2*half));
-        Fft.Forward(Fft.Trial(fix), z);
         const float Df = (float)SampleRate/SlotSamples;
         int low = (int)((freq - BandBelow*Baud)/Df), high = (int)((freq + BandAbove*Baud)/Df);
+        if (fix) return BandPower(rest, z, low, high);
+        new Span<float>(rest, 2*half).CopyTo(new(z, 2*half));
+        Fft.Forward(Fft.Trial, z);
         double sum = 0;
         for (int i = low; i <= high; i++)
         {
@@ -360,6 +395,42 @@ internal sealed unsafe class Subtractor(Workers workers)
                 im = 0.5*(a[1] - b[1] + cos*di - sin*dr);
             }
             sum += re*re + im*im;
+        }
+        return (float)sum;
+    }
+
+    /// <summary>The power of the signal in x between two bins of the spectrum of the whole recording, both included.</summary>
+    private static float BandPower(float* x, float* z, int from, int to)
+    {
+        int middle = (from + to)/2;
+        float* taps = stackalloc float[2*ZoomOrder*ZoomRow];
+        new Span<float>(taps, 2*ZoomOrder*ZoomRow).Clear();
+        for (int n = 0; n < ZoomOrder*Zoom; n++)              // the latest sample has the first tap
+        {
+            var (sin, cos) = Math.SinCos(TwoPi*(middle*n%SlotSamples)/SlotSamples);
+            int at = 2*ZoomRow*(n/Zoom) + Zoom - 1 - n%Zoom;
+            taps[at] = (float)(_zoomShape[n]*cos);
+            taps[ZoomRow + at] = (float)(_zoomShape[n]*sin);
+        }
+        const int Blocks = SignalSamples/Zoom;
+        // what the next two outputs have so far
+        float oneR = 0, oneI = 0, twoR = 0, twoI = 0;
+        for (int b = 0; b < Blocks; b++)
+        {
+            Vector256<float> x0 = Simd.Load(x + b*Zoom), x1 = Simd.Load(x + b*Zoom + Lanes);
+            float Part(int row) => Simd.Sum(x0*Simd.Load(taps + row*ZoomRow) + x1*Simd.Load(taps + row*ZoomRow + Lanes));
+            z[2*b] = oneR + Part(0);
+            z[2*b + 1] = oneI + Part(1);
+            (oneR, oneI, twoR, twoI) = (twoR + Part(2), twoI + Part(3), Part(4), Part(5));
+        }
+        new Span<float>(z + 2*Blocks, 2*(ZoomFft - Blocks)).Clear();
+        (z[2*Blocks], z[2*Blocks + 1], z[2*Blocks + 2], z[2*Blocks + 3]) = (oneR, oneI, twoR, twoI);
+        Fft.Forward(Fft.Zoom, z);
+        double sum = 0;
+        for (int i = from; i <= to; i++)
+        {
+            float* v = z + 2*(i%ZoomFft);
+            sum += (v[0]*v[0] + v[1]*v[1])*_zoomUndo[Math.Abs(i - middle)];
         }
         return (float)sum;
     }
