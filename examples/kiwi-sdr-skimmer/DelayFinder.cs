@@ -12,8 +12,10 @@ internal sealed class DelayFinder
     /// <summary>Takes the time offsets of the messages of a slot, in s. Returns the new delay, or null to keep it.</summary>
     /// <param name="receiver">Its label.</param>
     /// <param name="delay">What was already corrected in this slot.</param>
-    /// <param name="offsets">Of the messages.</param>
-    public double? Add(string receiver, double delay, IReadOnlyCollection<double> offsets)
+    /// <param name="offsets">Of the messages, without the expected ones: those are looked for where the station was before, so they tell nothing
+    /// new.</param>
+    /// <param name="expected">Number of these.</param>
+    public double? Add(string receiver, double delay, IReadOnlyCollection<double> offsets, int expected = 0)
     {
         if (receiver != _receiver)
         {
@@ -22,7 +24,7 @@ internal sealed class DelayFinder
         }
         foreach (double offset in offsets) _late.Enqueue(delay + offset);
         while (_late.Count > DelayKeep) _late.Dequeue();
-        _empty = offsets.Count > 0 ? 0 : _empty + 1;
+        _empty = offsets.Count + expected > 0 ? 0 : _empty + 1;
         if (_late.Count < DelayMessages)
         {
             if (_empty < DelayEmpty) return null;

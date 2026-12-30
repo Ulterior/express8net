@@ -283,6 +283,36 @@ internal static class Constants
     public const int ApCallBits = 29;                         // a callsign and its /R or /P
     public const string ApDummyCall = "KA1ABC";               // stands for an unknown second callsign
 
+    // Expected messages, see Ft8Memory.cs: what the stations of the last slots have sent, or would send next, is compared with what is
+    // left of the audio
+    public const int MemorySlots = 8;                         // slots back
+    public const int MemoryAnswers = 3;                       //   ... and for messages that ask for an answer
+    public const int MemoryStations = 600;                    // looked for in a slot
+    public const int MemoryPartners = 4;                      // whom a station has called, its last ones
+    public const int MemoryTexts = 2048;                      // expected of a station
+    public const float MemoryNear = 10f;                      // Hz: a station heard at two places further apart than this sends two signals
+    public const int MemoryDf = 4;                            // it is looked for around its last place, this many steps each way in frequency ...
+    public const int MemoryDt = 4;                            //   ... and in time ...
+    public const float MemoryHz = 0.5f;                       //   ... of 0.5 Hz and 5 ms, ...
+    public const int MemoryCoarse = 2;                        //   ... first only at every second one
+    public const int MemoryGroups = 4;                        // the amplitudes of 1, 2, 4 and 8 symbols are added before they are squared
+    public const float MemoryCap = 12f;                       // the most that one group can count, in units of the noise
+    public const int MemoryChance = 64;                       // random messages that show what chance reaches ...
+    public const int MemoryChanceCoarse = 16;                 //   ... and in the first look
+    public const uint MemorySeed = 12345;
+    public const uint RandomFactor = 1103515245;
+    public const uint RandomStep = 12345;
+    public const double MemorySpreadMin = 1e-3;
+    public const int MemoryReportMin = -26;                   // dB: reports that are expected
+    public const int MemoryReportMax = 24;
+    // What a message has to reach, in standard deviations of the random ones: all of it, and its second half alone, which has nothing
+    // but parity and checksum, so that it is different for each text of a station. More for a report, as there are 51 of them
+    public const double MemoryLeast = 6;
+    public const double MemoryLeastHalf = 4;
+    public const double MemoryLeastReport = 7;
+    public const double MemoryLeastReportHalf = 5.5;
+    public const double MemoryLeastCoarse = 2.5;              // in the first look
+
     public const int MaxDecodes = 200;                        // messages kept per recording
 
     // ==== 4  text and callsigns ==================================================
@@ -326,6 +356,7 @@ internal static class Constants
     public const string WordQrz = "QRZ";
     public const string WordRrr = "RRR";
     public const string WordRr73 = "RR73";
+    public const string WordRr73Example = "K1ABC W9XYZ RR73"; // a message with it
     public const string Word73 = "73";
     public const string WordR = "R";
     public const string WordRSp = "R ";
@@ -521,6 +552,7 @@ internal static class Constants
     public const string CsvHeader = "filename, index, message, sync, SNR, dr, freq, nap, qual";
     public const string CsvCountry = ", country";             // with --cty.dat, the last column
     public const string ExtraDeepMark = "*";                  // after the SNR of a message that only --extra-deep finds
+    public const string ExpectedMark = "+";                   // after the SNR of a message that was only found because it was expected
     public const string EnvSpectrogram = "FT8_SPECTROGRAM";
     public const string EnvSpecFmin = "FT8_SPEC_FMIN";
     public const string EnvSpecFmax = "FT8_SPEC_FMAX";

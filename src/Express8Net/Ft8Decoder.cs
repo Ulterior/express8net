@@ -52,6 +52,12 @@ public sealed record DecodeOptions
     public string HisCall { get; init; } = "";
     /// <summary>How far the contact has got, for <see cref="Apriori"/>.</summary>
     public QsoState QsoState { get; init; }
+    /// <summary>For slots that follow each other: also look for messages that are expected from what was heard in the slots before. The same for
+    /// all slots, which have to be decoded one after the other; null for not doing that. Set <see cref="Slot"/>, too.</summary>
+    public Ft8Memory? Memory { get; init; }
+    /// <summary>With <see cref="Memory"/>: the number of this slot, for example its UTC time in seconds divided by 15. The next one has the next
+    /// number.</summary>
+    public long? Slot { get; init; }
 }
 
 /// <summary>A decoded message.</summary>
@@ -59,11 +65,15 @@ public sealed record DecodeOptions
 /// <param name="Snr">Signal-to-noise ratio in dB in 2500 Hz bandwidth, not below -24.</param>
 /// <param name="TimeOffset">Start time in seconds relative to the nominal start, which is 0.5 s into the slot.</param>
 /// <param name="Frequency">Frequency of the lowest tone in Hz.</param>
-/// <param name="Sync">Strength of the synchronisation tones relative to the noise.</param>
-/// <param name="Quality">Near 1 is a clean decode, near 0 or negative is marginal and more likely false.</param>
+/// <param name="Sync">Strength of the synchronisation tones relative to the noise. If expected: how far it is above chance, in standard
+/// deviations.</param>
+/// <param name="Quality">Near 1 is a clean decode, near 0 or negative is marginal and more likely false. If expected: share of
+/// the symbols whose strongest tone is the right one.</param>
 /// <param name="AprioriType">Type of a-priori information used, 0 if none.</param>
 /// <param name="ExtraDeep">Only the extra deep steps found it.</param>
-public sealed record Ft8Message(string Text, int Snr, float TimeOffset, float Frequency, float Sync, float Quality, int AprioriType, bool ExtraDeep = false);
+/// <param name="Expected">It was only found because the memory expected it, see <see cref="DecodeOptions.Memory"/>.</param>
+public sealed record Ft8Message(string Text, int Snr, float TimeOffset, float Frequency, float Sync, float Quality, int AprioriType, bool ExtraDeep = false,
+    bool Expected = false);
 
 /// <summary>How well each frequency matched the sync tones in the first search, for the curve in the spectrogram.</summary>
 /// <param name="Match">Strength relative to the noise, for each bin of 3.125 Hz.</param>
@@ -81,7 +91,7 @@ public sealed record SyncCurve(float[] Match, int FirstBin, float Threshold);
 /// then one more with a longer filter for the subtraction, which leaves more of the stations that are almost on top of another
 /// one. Depth Deep has one with its own methods, after those. Before the last stage of ExtraDeep the amplitudes of all stations
 /// that overlap are found together, and the tracker looks once more. These stages only add messages, so nothing that depth Normal
-/// decodes can be lost.
+/// decodes can be lost. With a memory it looks at last for messages that are expected from the slots before.
 ///
 /// The methods that came last (single tones that are hit and different noise in each tone at once; and the noise level that also
 /// follows the edges of a receiver's filter) find more, but if their signals were subtracted at once, the older stages would see other
@@ -176,6 +186,7 @@ public sealed unsafe class Ft8Decoder
         if (!Enum.IsDefined(options.Depth)) throw new ArgumentOutOfRangeException(nameof(options), $"unknown depth {options.Depth}");
         if (options.ExtraDeep && options.Depth == DecodeDepth.Fast) throw new ArgumentOutOfRangeException(nameof(options), "ExtraDeep needs depth Normal or Deep");
         if (!Enum.IsDefined(options.QsoState)) throw new ArgumentOutOfRangeException(nameof(options), $"unknown state of the contact {options.QsoState}");
+        if (options.Memory is not null && options.Slot is null) throw new ArgumentException("Memory needs the number of the slot", nameof(options));
         (_low, _high) = (options.LowFrequency, options.HighFrequency);
         if (_low > _high) throw new ArgumentOutOfRangeException(nameof(options), $"the band from {_low} to {_high} Hz is empty");
         int width = Math.Min(_high - _low, BandMinWidth);      // keep clear of the edges of the filter
@@ -213,9 +224,30 @@ public sealed unsafe class Ft8Decoder
             if (_options.Depth == DecodeDepth.Deep || _options.RefineFix && !_options.ExtraDeep) OneMoreStage(Stage.Beyond);
             if (_options.ExtraDeep) LastStage();
         }
+        Ft8Message[] messages = Merged();
+        if (_options is { Memory: { } memory, Slot: { } slot }) messages = [.. messages, .. Expected(memory, slot)];
         GC.KeepAlive(this);                                   // it owns the memory behind the pointers
-        return Merged();
+        return messages;
     }
+
+    private static float PowerOf(float[] noise, float freq) => MathF.Pow(DbPerBel, BelPerDb*(noise[(int)MathF.Floor(freq/SpecDf + 0.5f) - 1] - BaseRefDb));
+
+    /// <summary>The messages that are expected from the slots before and are in what is left of the recording.</summary>
+    private Ft8Message[] Expected(Ft8Memory memory, long slot)
+    {
+        List<Place> places = memory.PlacesFor(slot, _signals);
+        // for the spectrum and the noise
+        if (places.Count > 0 && _search.Run(_audio.At + LeadIn, _band, _low, _high, SyncminNormal, _options.QsoFrequency) is null) places = [];
+        var finds = new Find?[places.Count];
+        _workers.Run(finds.Length, i => finds[i] = ExpectedFinder.OfThread.Look(_band, places[i], memory.Expect(slot, places[i].Last.Text)));
+        return [.. memory.Keep(slot, _signals, places, finds).Select(find =>
+        {
+            string text = MessageText.Unpack(find.Text.Bits, Callsigns, true, _options.MyCall, _options.HisCall) ?? "";
+            float snr = MathF.Max(CandidateDecoder.SnrOf(find.Power, PowerOf(_search.Noise, find.Freq)), SnrMin);
+            return new Ft8Message(text, Rounded(snr), find.Time - NominalStart, find.Freq, find.Clear, find.Match, 0, Expected: true);
+        })];
+    }
+    private static int Rounded(float snr) => (int)MathF.Round(snr, MidpointRounding.AwayFromZero);
 
     /// <summary>A callsign that was &lt;...&gt; at first can be known later in the slot, so a message can be there twice, with the
     /// same bits but another text. Both are subtracted, because taking out what is left of the signal uncovers others. Here the
@@ -307,9 +339,8 @@ public sealed unsafe class Ft8Decoder
             _workers.Run(candidates.Count, i =>
             {
                 Candidate candidate = candidates[i];
-                float Level(float[] noise) => MathF.Pow(DbPerBel, BelPerDb*(noise[(int)MathF.Floor(candidate.Freq/SpecDf + 0.5f) - 1] - BaseRefDb));
-                float printed = Level(_search.Noise);
-                var noise = new Noise(printed, lower ? MathF.Min(printed, Level(_search.NoiseInParts)) : printed);
+                float printed = PowerOf(_search.Noise, candidate.Freq);
+                var noise = new Noise(printed, lower ? MathF.Min(printed, PowerOf(_search.NoiseInParts, candidate.Freq)) : printed);
                 bool again = track && depth == DepthDeep && _band.WouldFail(candidate, TriedTracker + DepthNormal, apriori is not null);
                 Signal? signal = CandidateDecoder.OfThread.Decode(candidate, noise, again, context, out Failure failure);
                 results[i] = (signal, failure);
@@ -365,7 +396,7 @@ public sealed unsafe class Ft8Decoder
     {
         _signals.Add(signal);
         _texts.Add(text);
-        _messages.Add(new(text, (int)MathF.Round(signal.Snr, MidpointRounding.AwayFromZero), signal.Time - NominalStart, signal.Freq, signal.Sync,
+        _messages.Add(new(text, Rounded(signal.Snr), signal.Time - NominalStart, signal.Freq, signal.Sync,
             1 - (signal.Errors + signal.Distance)/QualScale, signal.Ap, extraDeep));
     }
 }

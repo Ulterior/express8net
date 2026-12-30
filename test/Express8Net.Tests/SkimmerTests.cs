@@ -80,5 +80,8 @@ public class SkimmerTests
         Assert.Equal(2.5, finder.Add("b", 0, []));                              // so it may be very late
         Assert.Null(finder.Add("b", 2.5, []));
         Assert.Equal(0, finder.Add("b", 2.5, []));                              // it was not
+        Assert.Null(finder.Add("c", 0, []));
+        Assert.Null(finder.Add("c", 0, [], 1));                                 // an expected message: the delay cannot be wrong
+        Assert.Null(finder.Add("c", 0, []));
     }
 }

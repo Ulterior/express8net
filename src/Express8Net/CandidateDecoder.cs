@@ -266,7 +266,7 @@ internal sealed unsafe class CandidateDecoder
 
     /// <summary>Cuts the band freq - 1.5 ... freq + 8.5 tones out of the spectrum of the recording, moves freq to zero
     /// and transforms back: 2812 samples, 200 per second.</summary>
-    private void Downsample(Band band, float freq)
+    public void Downsample(Band band, float freq)
     {
         const float Df = (float)SampleRate/BandFft;
         static int Bin(float f) => (int)MathF.Floor(f/Df + 0.5f);
@@ -353,6 +353,40 @@ internal sealed unsafe class CandidateDecoder
             var (l1, h1) = Simd.Zip(y[h + 2], y[h + 3]);
             Vector128<float> u = l0 + h0, v = l1 + h1;
             (Vector128.Create(u.GetLower(), v.GetLower()) + Vector128.Create(u.GetUpper(), v.GetUpper())).Store(h < Tones ? outR + h : outI + h - Tones);
+        }
+    }
+
+    /// <summary>For ExpectedFinder, after Downsample: mean power of a tone in the band.</summary>
+    public float NoiseOfTone()
+    {
+        double sum = 0;
+        for (int i = 0; i < DownSamples; i++) sum += _re.At[i]*_re.At[i] + _im.At[i]*_im.At[i];
+        return (float)(sum/DownSamples*DownSymbol*DownRate/((BandBelow + BandAbove)*Baud));
+    }
+
+    /// <summary>For ExpectedFinder, after Downsample: the amplitudes of all tones of a signal that begins at start. Each is divided by the noise:
+    /// the mean of half the power of the other tones and half of `noise`, which goes to level. 0 outside the recording.</summary>
+    public void ToneAmplitudes(int start, float noise, float* ampR, float* ampI, float* level)
+    {
+        for (int k = 0; k < Symbols; k++, ampR += Tones, ampI += Tones, level += Tones)
+        {
+            int at = start + k*DownSymbol;
+            if (at < 0 || at + DownSymbol > DownSamples)
+            {
+                new Span<float>(ampR, Tones).Clear();
+                new Span<float>(ampI, Tones).Clear();
+                new Span<float>(level, Tones).Clear();
+                continue;
+            }
+            SymbolTones(_re.At + at, _im.At + at, ampR, ampI);
+            Vector256<float> r = Simd.Load(ampR), q = Simd.Load(ampI), p = r*r + q*q;
+            float sum = 0;
+            for (int t = 0; t < Tones; t++) sum += p.GetElement(t);
+            Vector256<float> v = (Simd.All(sum) - p)*(0.5f/(Tones - 1)) + Simd.All(0.5f*noise), scale = Vector256<float>.One/Vector256.Sqrt(v);
+            scale = Vector256.ConditionalSelect(Vector256.GreaterThan(v, default), scale, default);
+            v.Store(level);
+            (r*scale).Store(ampR);
+            (q*scale).Store(ampI);
         }
     }
 
@@ -563,6 +597,10 @@ internal sealed unsafe class CandidateDecoder
     {
         float signal = 0;
         for (int k = 0; k < Symbols; k++) signal += _power.At[k*Tones + tones[k]];
+        return SnrOf(signal, noise);
+    }
+    public static float SnrOf(float signal, float noise)
+    {
         float ratio = signal/noise/SnrNoiseScale - 1;
         return DbPerBel*MathF.Log10(ratio > SnrRatioMin ? ratio : SnrRatioFloor) - SnrBandwidthDb;
     }

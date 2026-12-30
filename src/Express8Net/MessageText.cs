@@ -454,7 +454,7 @@ internal static class MessageText
             case (I3Rtty, _):
             {
                 bool thanks = r.GetFlag();
-                string? a = UnpackCall(r.Get(CallBits), calls), b = UnpackCall(r.Get(CallBits), calls);
+                string? a = UnpackCall(r.Get(CallBits), calls), b = r.Get(CallBits) is >= Tokens and var sender ? UnpackCall(sender, calls) : null;
                 bool roger = r.GetFlag();
                 int report = RttyReportBase + RttyReportStep*r.Get(RttyReportBits), n = r.Get(RttyExchBits), state = n - RttyStateBase - 1;
                 if (a is null || b is null) return null;
@@ -496,7 +496,7 @@ internal static class MessageText
             int n = r.Get(CallBits);
             bool affix = r.GetFlag();
             string? call = i == 0 && IsMine(n - Tokens, Hash22) ? $"<{myCall}>" : UnpackCall(n, calls);
-            if (call is null) return null;
+            if (call is null || i > 0 && n < Tokens) return null;            // CQ, DE or QRZ where the sender should be
             if (i == 0 && call.StartsWith(WordCqMod, StringComparison.Ordinal)) call = WordCqSp + call[WordCqMod.Length..];
             if (!IsHashed(call) && call is not (WordDe or WordCq) && !call.StartsWith(WordCqSp, StringComparison.Ordinal))
             {

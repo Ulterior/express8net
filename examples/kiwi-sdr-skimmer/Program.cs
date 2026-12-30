@@ -1,6 +1,7 @@
 // Part of express8net. License: GPL-3.0-only, see LICENSE; credits and additional terms: see NOTICE.
 // Decodes FT8 live from a KiwiSDR receiver on the internet and prints the messages. The receiver is served on the main thread,
-// see KiwiSource; a second thread decodes the slots, and a third one waits for Enter.
+// see KiwiSource; a second thread decodes the slots, and a third one waits for Enter. With --extra-deep the decoding also uses a memory of the
+// last slots, for messages that are expected.
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
@@ -24,7 +25,8 @@ string Usage() => string.Create(CultureInfo.InvariantCulture, $"""
              {BandList(Bands[(Bands.Length/2)..])}
 
       {OptDepth} N        1, 2 or 3 ({DepthDeep})
-      {OptExtraDeep}     search longer for weak signals; what only this finds has a {ExtraDeepMark} after the SNR
+      {OptExtraDeep}     search longer for weak signals; what only this finds has a {ExtraDeepMark} after the SNR.
+                         Also look for messages that are expected from the last slots; those have a {ExpectedMark}
       {OptJson}           print each message as a JSON object
       {OptCty}[=FILE] add the country of the caller; with {OptJson} also its zones and position
       {OptList} FILE      another list of receivers, one address per line
@@ -114,7 +116,7 @@ Log.Note(LogKind.Start, string.Create(CultureInfo.InvariantCulture, $"kiwi-sdr-s
     + string.Create(CultureInfo.InvariantCulture, $"{freq:F3} kHz, passband {centre - width/2} to {centre + width/2} Hz, depth {depth}{(extraDeep ? " " + OptExtraDeep : "")}, ")
     + $"{Math.Min(DefaultThreads, Environment.ProcessorCount)} threads, {(given is null ? "no address" : $"address {given.Label}")}, {receivers.Length} receivers in the list"
     + (folder is null ? "" : $", slots saved in {folder}"));
-Log.Note(LogKind.Start, $"msg: SNR in dB ({ExtraDeepMark} only extra deep found it), time offset in s, Hz, sync, quality, message | country");
+Log.Note(LogKind.Start, $"msg: SNR in dB ({ExtraDeepMark} only extra deep found it, {ExpectedMark} only because it was expected), time offset in s, Hz, sync, quality, message | country");
 
 // ---- receive and decode ------------------------------------------------------------------------
 
@@ -172,12 +174,15 @@ void DecodeAll()
     var decoder = new Ft8Decoder();
     var finder = new DelayFinder();
     var quietFinder = new QuietFinder();
-    var options = new DecodeOptions { Depth = (DecodeDepth)depth, ExtraDeep = extraDeep };
+    var options = new DecodeOptions { Depth = (DecodeDepth)depth, ExtraDeep = extraDeep, Memory = extraDeep ? new() : null };
+    Slot? before = null;                                      // the memory is for one receiver, and for times that stay the same
     foreach (Slot slot in slots.GetConsumingEnumerable())
     {
         if (folder is not null) Save(slot);
+        if (before?.Receiver != slot.Receiver || Math.Abs(before.Delay - slot.Delay) > DelayStep/2) options.Memory?.Clear();
+        before = slot;
         long begin = Stopwatch.GetTimestamp();
-        IReadOnlyList<Ft8Message> messages = decoder.Decode(slot.Samples, options);
+        IReadOnlyList<Ft8Message> messages = decoder.Decode(slot.Samples, options with { Slot = (long)Math.Round((slot.Start - DateTime.UnixEpoch).TotalSeconds/SlotSeconds) });
         TimeSpan took = Stopwatch.GetElapsedTime(begin);
         string part = slot.Coverage < CoverFull ? $"  ({100*slot.Coverage:F0}% of the slot received)" : "";
         Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture, $"---- {slot.Start:HH:mm:ss} UTC  {slot.Receiver}  {slot.Level:F0} dBm{part}"));
@@ -185,7 +190,7 @@ void DecodeAll()
         Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{messages.Count} message{(messages.Count == 1 ? "" : "s")}, decoded in {took.TotalSeconds:F2} s"));
         Log.Write(slot.Start, LogLines(slot, messages, took.TotalSeconds));
         if (quietFinder.Add(slot.Receiver, messages.Count)) quiet.Enqueue(slot.Receiver);
-        if (finder.Add(slot.Receiver, slot.Delay, [.. messages.Select(m => (double)m.TimeOffset)]) is not { } delay) continue;
+        if (finder.Add(slot.Receiver, slot.Delay, [.. messages.Where(m => !m.Expected).Select(m => (double)m.TimeOffset)], messages.Count(m => m.Expected)) is not { } delay) continue;
         if (messages.Count > 0 && Math.Abs(delay - slot.Delay) > SlipS)
             Log.Say(string.Create(CultureInfo.InvariantCulture, $"the audio arrives {Math.Abs(delay):F1} s {(delay > 0 ? "late" : "early")}, corrected from now on"));
         delays.Enqueue((slot.Receiver, delay));
@@ -194,12 +199,15 @@ void DecodeAll()
 
 string? CountryOf(Ft8Message m) => countries is null || Countries.SenderOf(m.Text) is not { } sender ? null : countries.Find(sender)?.Name;
 
+// After the SNR: how was this message found?
+static string MarkOf(Ft8Message m) => m.Expected ? ExpectedMark : m.ExtraDeep ? ExtraDeepMark : " ";
+
 // The slot and its messages, for the file of --output
 (LogKind, string)[] LogLines(Slot slot, IReadOnlyList<Ft8Message> messages, double seconds)
 {
     double rms = Math.Sqrt(slot.Samples.Sum(v => (double)v*v)/(slot.Coverage*SlotSamples)), ready = (DateTime.UtcNow - slot.Start).TotalSeconds - SlotSeconds;
     int peak = slot.Samples.Max(v => Math.Abs((int)v));
-    string Line(Ft8Message m) => string.Create(CultureInfo.InvariantCulture, $"{m.Snr,4}{(m.ExtraDeep ? ExtraDeepMark : " ")} ")
+    string Line(Ft8Message m) => string.Create(CultureInfo.InvariantCulture, $"{m.Snr,4}{MarkOf(m)} ")
         + $"{MessageJson.Fixed(m.TimeOffset, 1),5} {MessageJson.Fixed(m.Frequency, 1),6} {MessageJson.Fixed(m.Sync, 1),5} {MessageJson.Fixed(m.Quality, 2),5}  {m.Text}{(CountryOf(m) is { } name ? " | " + name : "")}";
     return [(LogKind.Slot, string.Create(CultureInfo.InvariantCulture, $"receiver={slot.Receiver} level={slot.Level:F0} received={slot.Coverage:F2} delay={slot.Delay:F2} ")
         + string.Create(CultureInfo.InvariantCulture, $"rms={rms:F0} peak={peak} messages={messages.Count} decode_s={seconds:F2} ready_s={ready:F1}")),
@@ -210,7 +218,7 @@ string? CountryOf(Ft8Message m) => countries is null || Countries.SenderOf(m.Tex
 string Row(Slot slot, Ft8Message m)
 {
     string text = CountryOf(m) is not { } country ? m.Text : $"{m.Text.PadRight(MessageWidth)}  {country}";
-    return string.Create(CultureInfo.InvariantCulture, $"{slot.Start.ToString(TimeForm, CultureInfo.InvariantCulture)} {m.Snr,4}{(m.ExtraDeep ? ExtraDeepMark : " ")}")
+    return string.Create(CultureInfo.InvariantCulture, $"{slot.Start.ToString(TimeForm, CultureInfo.InvariantCulture)} {m.Snr,4}{MarkOf(m)}")
         + $"{MessageJson.Fixed(m.TimeOffset, 1),5} {MessageJson.Fixed(m.Frequency, 0),5} ~  {text}";
 }
 

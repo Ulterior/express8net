@@ -64,10 +64,15 @@ public sealed class Countries
     {
         if (callsign.Length > CtyCallMax || callsign.EndsWith("/MM", StringComparison.Ordinal) || callsign.EndsWith("/AM", StringComparison.Ordinal)) return null;  // on the sea or in the air
         if (_entries.TryGetValue("=" + callsign, out var entry)) return With(entry.Country, entry.Marks);
-        string part = CountryPart(callsign);
+        foreach (string part in CountryParts(callsign)) if (ByPrefix(part) is { } country) return country;
+        return null;
+    }
+
+    private Country? ByPrefix(string part)
+    {
         // KG4 and two letters is Guantanamo Bay; other KG4 callsigns are in the USA
         if (part.StartsWith(CtyGuantanamo, StringComparison.Ordinal) && part.Length is not (3 or 5)) part = CtyGuantanamoOthers;
-        for (int length = part.Length; length > 0; length--) if (_entries.TryGetValue(part[..length], out entry)) return With(entry.Country, entry.Marks);
+        for (int length = part.Length; length > 0; length--) if (_entries.TryGetValue(part[..length], out var entry)) return With(entry.Country, entry.Marks);
         return null;
     }
 
@@ -84,13 +89,14 @@ public sealed class Countries
         };
     }
 
-    /// <summary>The part of a callsign that tells the country: LY1H/P -> LY1H, KH6/LY1H -> KH6</summary>
-    private static string CountryPart(string callsign)
+    /// <summary>The parts of a callsign that can tell the country, the likely one first: LY1H/P -> LY1H, KH6/LY1H -> KH6 LY1H. The second one is
+    /// for the case that the first is no prefix after all, as in W1MA/1MA.</summary>
+    private static string[] CountryParts(string callsign)
     {
         int slash = callsign.IndexOf('/');
-        if (slash < 0) return callsign;
+        if (slash < 0) return [callsign];
         string left = callsign[..slash], right = callsign[(slash + 1)..];
-        return right.Length >= left.Length || IsNoPrefix(right) ? left : right;
+        return IsNoPrefix(right) ? [left] : right.Length >= left.Length ? [left, right] : [right, left];
     }
 
     /// <summary>After a slash: does it say nothing about the country?</summary>

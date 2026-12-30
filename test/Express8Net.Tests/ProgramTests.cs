@@ -106,7 +106,7 @@ public sealed class ProgramTests : IDisposable
         }
         Assert.Equal((9, 9), (json.Length, full.Length));
         Assert.EndsWith("""
-            "extra_deep": false, "caller": {"callsign": "G0FHM", "country": "England", "prefix": "G", "continent": "EU", "cq_zone": 14, "itu_zone": 27, "latitude": 52.77, "longitude": -1.47, "utc_offset": 0, "wae_only": false}}
+            "extra_deep": false, "expected": false, "caller": {"callsign": "G0FHM", "country": "England", "prefix": "G", "continent": "EU", "cq_zone": 14, "itu_zone": 27, "latitude": 52.77, "longitude": -1.47, "utc_offset": 0, "wae_only": false}}
             """, full[1]);
         Assert.Equal(1, Run("decode", [recording, "--cty.dat=" + At("missing.dat")]).Code);
         File.WriteAllBytes(At("silent.wav"), WavFile.Create(12000, [new float[180000]]));

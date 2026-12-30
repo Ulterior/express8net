@@ -19,7 +19,7 @@ public static class MessageJson
         if (index is not null) json.Append(CultureInfo.InvariantCulture, $"\"index\": {index}, ");
         json.Append(CultureInfo.InvariantCulture, $"\"message\": {Quoted(message.Text)}, \"snr\": {message.Snr}, \"dt\": {Fixed(message.TimeOffset, 1)}, ");
         json.Append($"\"freq\": {Fixed(message.Frequency, 1)}, \"sync\": {Fixed(message.Sync, 1)}, \"quality\": {Fixed(message.Quality, 2)}, ");
-        json.Append($"\"extra_deep\": {Bool(message.ExtraDeep)}");
+        json.Append($"\"extra_deep\": {Bool(message.ExtraDeep)}, \"expected\": {Bool(message.Expected)}");
         if (countries is not null && Countries.SenderOf(message.Text) is { } sender)
         {
             json.Append($", \"caller\": {{\"callsign\": {Quoted(sender)}");

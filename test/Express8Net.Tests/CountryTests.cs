@@ -26,6 +26,7 @@ public class CountryTests
     [InlineData("LY1H/P", "Lithuania")]
     [InlineData("KH6/LY1H", "Hawaii")]
     [InlineData("LY1H/QRP", "Lithuania")]
+    [InlineData("W1MA/1MA", "United States")]
     [InlineData("UA9ABC", "Asiatic Russia")]
     [InlineData("IT9ABC", "Sicily")]
     [InlineData("KG4AA", "Guantanamo Bay")]

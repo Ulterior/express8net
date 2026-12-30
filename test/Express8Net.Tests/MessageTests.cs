@@ -67,6 +67,17 @@ public class MessageTests
     }
 
     [Fact]
+    public void NoCqWhereTheSenderShouldBe()
+    {
+        foreach (int token in new[] { 1003 + 14*27*27*27 + 18*27*27 + 9*27 + 22, 0, 2 })              // CQ_NRIV, DE and CQ as the 28 bits of the sender
+        {
+            byte[] bits = MessageText.Pack("K1ABC W9XYZ EN37", new());
+            for (int i = 0; i < 28; i++) bits[29 + i] = (byte)(token >> (27 - i) & 1);
+            Assert.Null(MessageText.Unpack(bits, new()));
+        }
+    }
+
+    [Fact]
     public void CallsignTableSurvivesSaving()
     {
         Callsigns calls = new(), copy = new();
